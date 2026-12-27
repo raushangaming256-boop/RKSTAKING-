@@ -233,9 +233,11 @@ fun OkKhataApp(viewModel: KhataViewModel) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .waterRippleEffect(
-                            state = rootRippleState,
-                            rippleColor = resolvedTintColor ?: Color(0xFF38BDF8)
+                        .then(
+                            if (isPcModeActive) Modifier else Modifier.waterRippleEffect(
+                                state = rootRippleState,
+                                rippleColor = resolvedTintColor ?: Color(0xFF38BDF8)
+                            )
                         )
                 ) {
                     Box(
@@ -1776,7 +1778,7 @@ fun DashboardContent(
                 top = topContentPadding + 8.dp,
                 bottom = 112.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isPcModeActive) 6.dp else 10.dp)
         ) {
             // 1. Isolated Sticky Search Bar (typing does not recompose list or parent scaffold)
             stickyHeader(key = "sticky_customer_search_header", contentType = "sticky_search_header") {
@@ -1850,6 +1852,7 @@ fun DashboardContent(
                             enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                         ),
                         isGlassActive = isGlassActive && !isPcModeActive,
+                        performanceMode = isPcModeActive,
                         showAvatar = showCustomerAvatars,
                         tintIndex = glassTintIndex,
                         customTintColor = if (customColorEnabled) Color(customColorArgb) else null,
@@ -2214,6 +2217,7 @@ fun CustomerItemCard(
     chromaticGlow: Boolean = true,
     isDark: Boolean = isSystemInDarkTheme(),
     primaryColor: Color = MaterialTheme.colorScheme.primary,
+    performanceMode: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -2230,6 +2234,18 @@ fun CustomerItemCard(
     val activeGlassTint = customTintColor ?: if (tintIndex > 0) {
         GLASS_TINT_PRESETS[tintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
     } else null
+
+    if (performanceMode) {
+        FastCustomerItemCard(
+            uiModel = uiModel,
+            modifier = modifier,
+            showAvatar = showAvatar,
+            isDark = isDark,
+            onLongClick = onLongClick,
+            onClick = onClick
+        )
+        return
+    }
 
     Row(
         modifier = modifier
@@ -2437,6 +2453,97 @@ fun CustomerItemCard(
                 contentDescription = null,
                 tint = settledAmtColor,
                 modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FastCustomerItemCard(
+    uiModel: CustomerUiModel,
+    modifier: Modifier,
+    showAvatar: Boolean,
+    isDark: Boolean,
+    onLongClick: (() -> Unit)?,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val balanceColor = when {
+        uiModel.netBalance > 0 -> DueAccentGreen
+        uiModel.netBalance < 0 -> AdvanceAccentRed
+        else -> if (isDark) MutedDarkText else MutedLightText
+    }
+    val cardBackground = if (isDark) DarkCardBg else LightCardBg
+    val amountText = if (uiModel.netBalance == 0.0) "₹0" else "₹${uiModel.formattedBalance}"
+    val balanceLabel = when {
+        uiModel.netBalance > 0 -> "लेना है"
+        uiModel.netBalance < 0 -> "देना है"
+        else -> "चुकता"
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(cardBackground, RoundedCornerShape(14.dp))
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("customer_item_${uiModel.customer.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (showAvatar) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(uiModel.avatarBgColor, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = uiModel.initialChar,
+                    color = uiModel.avatarColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = uiModel.customer.name,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                color = if (isDark) CustomerTitleDark else CustomerTitleLight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = uiModel.phoneDisplay,
+                fontSize = 12.sp,
+                color = if (isDark) MutedDarkText else MutedLightText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = amountText,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                style = TabularAmountStyle,
+                color = balanceColor
+            )
+            Text(
+                text = balanceLabel,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = balanceColor
             )
         }
     }
