@@ -5,13 +5,30 @@ import kotlinx.coroutines.flow.Flow
 class KhataRepository(private val khataDao: KhataDao) {
     val allCustomers: Flow<List<CustomerEntity>> = khataDao.getAllCustomersFlow()
     val allTransactions: Flow<List<TransactionEntity>> = khataDao.getAllTransactionsFlow()
+    val customerLedgerAggregates: Flow<List<CustomerLedgerAggregate>> = khataDao.getCustomerLedgerAggregatesFlow()
 
     fun getTransactionsForCustomer(customerId: Int): Flow<List<TransactionEntity>> {
         return khataDao.getTransactionsForCustomerFlow(customerId)
     }
 
+    fun getRecentTransactionsForCustomer(customerId: Int, limit: Int): Flow<List<TransactionEntity>> {
+        return khataDao.getRecentTransactionsForCustomerFlow(customerId, limit)
+    }
+
+    fun getAllCustomerTransactionsCount(customerId: Int): Flow<Int> {
+        return khataDao.getAllCustomerTransactionsCountFlow(customerId)
+    }
+
+    fun getCustomerLedgerAggregate(customerId: Int): Flow<CustomerLedgerAggregate?> {
+        return khataDao.getCustomerLedgerAggregateFlow(customerId)
+    }
+
     suspend fun getCustomerById(customerId: Int): CustomerEntity? {
         return khataDao.getCustomerById(customerId)
+    }
+
+    fun getCustomerByIdFlow(customerId: Int): Flow<CustomerEntity?> {
+        return khataDao.getCustomerByIdFlow(customerId)
     }
 
     fun searchCustomers(query: String): Flow<List<CustomerEntity>> {

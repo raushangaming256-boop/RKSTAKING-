@@ -23,6 +23,10 @@ android {
       abiFilters.clear()
       abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
     }
+
+    vectorDrawables {
+      useSupportLibrary = true
+    }
   }
 
   packaging {
@@ -52,12 +56,15 @@ android {
 
   buildTypes {
     release {
+      // R8 code shrinking + Jetpack Compose runtime optimizations
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      isMinifyEnabled = false
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }

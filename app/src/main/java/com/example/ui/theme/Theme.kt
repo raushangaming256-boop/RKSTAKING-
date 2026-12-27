@@ -11,7 +11,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalContext
 
@@ -204,20 +207,111 @@ private val IosDarkColorScheme =
     outlineVariant = Color(0x1AFFFFFF)
   )
 
+private fun buildCustomColorScheme(seedColor: Color, darkTheme: Boolean): ColorScheme {
+  val hsl = FloatArray(3)
+  android.graphics.Color.colorToHSV(
+    android.graphics.Color.argb(
+      255,
+      (seedColor.red * 255f).toInt().coerceIn(0, 255),
+      (seedColor.green * 255f).toInt().coerceIn(0, 255),
+      (seedColor.blue * 255f).toInt().coerceIn(0, 255)
+    ),
+    hsl
+  )
+  val secondaryHue = (hsl[0] + 28f) % 360f
+  val tertiaryHue = (hsl[0] + 64f) % 360f
+  val secondarySeed = Color.hsv(secondaryHue, (hsl[1] * 0.88f).coerceIn(0.25f, 0.95f), hsl[2].coerceIn(0.45f, 0.95f))
+  val tertiarySeed = Color.hsv(tertiaryHue, (hsl[1] * 0.85f).coerceIn(0.25f, 0.95f), hsl[2].coerceIn(0.45f, 0.95f))
+
+  return if (darkTheme) {
+    val primary = lerp(seedColor, Color.White, 0.16f)
+    val onPrimary = if (primary.luminance() > 0.56f) Color(0xFF0A1220) else Color.White
+    val bg = lerp(Color(0xFF090D16), seedColor, 0.08f)
+    val surface = lerp(Color(0xFF121826), seedColor, 0.10f)
+    val surfaceVariant = lerp(Color(0xFF1C2436), seedColor, 0.14f)
+    val primaryContainer = lerp(Color(0xFF131B2C), seedColor, 0.36f)
+    val onPrimaryContainer = lerp(Color.White, seedColor, 0.25f)
+    darkColorScheme(
+      primary = primary,
+      secondary = lerp(secondarySeed, Color.White, 0.14f),
+      tertiary = lerp(tertiarySeed, Color.White, 0.14f),
+      background = bg,
+      surface = surface,
+      surfaceVariant = surfaceVariant,
+      primaryContainer = primaryContainer,
+      onPrimaryContainer = onPrimaryContainer,
+      onPrimary = onPrimary,
+      onSecondary = Color.White,
+      onBackground = Color(0xFFF1F5F9),
+      onSurface = Color(0xFFF1F5F9),
+      onSurfaceVariant = Color(0xFFA8B3C5),
+      error = Color(0xFFFF453A),
+      errorContainer = Color(0xFF3D1318),
+      onErrorContainer = Color(0xFFFFB4AB),
+      outline = primary.copy(alpha = 0.42f),
+      outlineVariant = primary.copy(alpha = 0.18f)
+    )
+  } else {
+    val primary = if (seedColor.luminance() > 0.72f) lerp(seedColor, Color(0xFF0F172A), 0.35f) else seedColor
+    val onPrimary = if (primary.luminance() > 0.58f) Color(0xFF0F172A) else Color.White
+    val bg = lerp(Color(0xFFF6F8FC), seedColor, 0.06f)
+    val surface = Color.White
+    val surfaceVariant = lerp(Color(0xFFEDF2FA), seedColor, 0.10f)
+    val primaryContainer = lerp(Color.White, seedColor, 0.18f)
+    val onPrimaryContainer = lerp(Color(0xFF0F172A), primary, 0.45f)
+    lightColorScheme(
+      primary = primary,
+      secondary = secondarySeed,
+      tertiary = tertiarySeed,
+      background = bg,
+      surface = surface,
+      surfaceVariant = surfaceVariant,
+      primaryContainer = primaryContainer,
+      onPrimaryContainer = onPrimaryContainer,
+      onPrimary = onPrimary,
+      onSecondary = Color.White,
+      onBackground = Color(0xFF141B29),
+      onSurface = Color(0xFF141B29),
+      onSurfaceVariant = Color(0xFF5D6B82),
+      error = Color(0xFFE53935),
+      errorContainer = Color(0xFFFFEBEE),
+      onErrorContainer = Color(0xFFB71C1C),
+      outline = primary.copy(alpha = 0.30f),
+      outlineVariant = primary.copy(alpha = 0.16f)
+    )
+  }
+}
+
 @Composable
 fun MyApplicationTheme(
   iosTheme: Boolean = false,
   kitsuneTheme: Boolean = true,
   nothingTheme: Boolean = false,
   cyber2070Theme: Boolean = false,
+  customColorEnabled: Boolean = false,
+  customColorArgb: Int = 0xFF0EA5E9.toInt(),
   selectedFont: String = "Google Inter (Clean Sans)",
   customFontPath: String = "",
   darkTheme: Boolean = isSystemInDarkTheme(),
   dynamicColor: Boolean = true,
   content: @Composable () -> Unit,
 ) {
-  val colorScheme =
+  val context = LocalContext.current
+  val colorScheme = remember(
+    iosTheme,
+    kitsuneTheme,
+    cyber2070Theme,
+    nothingTheme,
+    customColorEnabled,
+    customColorArgb,
+    dynamicColor,
+    darkTheme,
+    context
+  ) {
     when {
+      customColorEnabled -> {
+        buildCustomColorScheme(Color(customColorArgb), darkTheme)
+      }
       iosTheme -> {
         if (darkTheme) IosDarkColorScheme else IosLightColorScheme
       }
@@ -231,12 +325,12 @@ fun MyApplicationTheme(
         if (darkTheme) NothingDarkColorScheme else NothingLightColorScheme
       }
       dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        val context = LocalContext.current
         if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
       }
       darkTheme -> DarkColorScheme
       else -> LightColorScheme
     }
+  }
 
   val resolvedFontFamily = remember(selectedFont, customFontPath) {
     resolveFontFamily(selectedFont, customFontPath)
@@ -244,9 +338,13 @@ fun MyApplicationTheme(
   val typography = remember(resolvedFontFamily, nothingTheme) {
     if (nothingTheme) NothingTypography else getTypographyForFont(resolvedFontFamily)
   }
+  val currentTextStyle = LocalTextStyle.current
+  val providedTextStyle = remember(currentTextStyle, resolvedFontFamily) {
+    currentTextStyle.copy(fontFamily = resolvedFontFamily)
+  }
 
   CompositionLocalProvider(
-    LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = resolvedFontFamily)
+    LocalTextStyle provides providedTextStyle
   ) {
     MaterialTheme(colorScheme = colorScheme, typography = typography, content = content)
   }

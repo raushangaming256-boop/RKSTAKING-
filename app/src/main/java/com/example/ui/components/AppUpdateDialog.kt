@@ -930,6 +930,32 @@ fun AppUpdateDialog(
                                     ) {
                                         Text("💾 सेव करें और अपडेट रिफ्रेश करें", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                     }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val jsonObj = org.json.JSONObject().apply {
+                                                put("versionName", editVersionName.trim().ifEmpty { "1.2" })
+                                                put("versionCode", editVersionCode.toIntOrNull() ?: (currentBuildCode + 1))
+                                                put("apkUrl", editApkUrl.trim())
+                                                put("changelog", editChangelog.trim())
+                                                put("sizeMb", editSizeMb.toDoubleOrNull() ?: 16.8)
+                                                put("isMandatory", false)
+                                            }
+                                            val jsonText = jsonObj.toString(2)
+                                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("version.json", jsonText))
+                                            Toast.makeText(context, "Ready version.json कॉपी हो गया! 📋", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(40.dp)
+                                            .testTag("copy_version_json_btn"),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy version.json", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("📋 Ready version.json कॉपी करें", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }

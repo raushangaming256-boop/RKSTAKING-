@@ -8,6 +8,12 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class CustomerLedgerAggregate(
+    val customerId: Int,
+    val netBalance: Double,
+    val lastTxTime: Long
+)
+
 @Dao
 interface KhataDao {
     @Query("SELECT * FROM customers ORDER BY name ASC")
@@ -15,6 +21,9 @@ interface KhataDao {
 
     @Query("SELECT * FROM customers WHERE id = :customerId LIMIT 1")
     suspend fun getCustomerById(customerId: Int): CustomerEntity?
+
+    @Query("SELECT * FROM customers WHERE id = :customerId LIMIT 1")
+    fun getCustomerByIdFlow(customerId: Int): Flow<CustomerEntity?>
 
     @Query("SELECT * FROM customers WHERE name LIKE '%' || :query || '%' OR phone LIKE '%' || :query || '%' ORDER BY name ASC")
     fun searchCustomersFlow(query: String): Flow<List<CustomerEntity>>
@@ -39,6 +48,36 @@ interface KhataDao {
 
     @Query("SELECT * FROM transactions WHERE customerId = :customerId ORDER BY timestamp DESC")
     fun getTransactionsForCustomerFlow(customerId: Int): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE customerId = :customerId ORDER BY timestamp DESC LIMIT :limit")
+    fun getRecentTransactionsForCustomerFlow(customerId: Int, limit: Int): Flow<List<TransactionEntity>>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE customerId = :customerId")
+    fun getAllCustomerTransactionsCountFlow(customerId: Int): Flow<Int>
+
+    @Query(
+        """
+        SELECT customerId,
+               SUM(CASE WHEN isCredit = 1 THEN amount ELSE -amount END) AS netBalance,
+               MAX(timestamp) AS lastTxTime
+        FROM transactions
+        WHERE customerId = :customerId AND isDeleted = 0
+        GROUP BY customerId
+        """
+    )
+    fun getCustomerLedgerAggregateFlow(customerId: Int): Flow<CustomerLedgerAggregate?>
+
+    @Query(
+        """
+        SELECT customerId,
+               SUM(CASE WHEN isCredit = 1 THEN amount ELSE -amount END) AS netBalance,
+               MAX(timestamp) AS lastTxTime
+        FROM transactions
+        WHERE isDeleted = 0
+        GROUP BY customerId
+        """
+    )
+    fun getCustomerLedgerAggregatesFlow(): Flow<List<CustomerLedgerAggregate>>
 
     @Query("SELECT * FROM transactions WHERE customerId = :customerId ORDER BY timestamp DESC")
     suspend fun getTransactionsForCustomer(customerId: Int): List<TransactionEntity>

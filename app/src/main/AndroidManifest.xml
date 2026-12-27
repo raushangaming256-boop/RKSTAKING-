@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
+        android:name=".OkKhataApplication"
         android:allowBackup="true"
         android:requestLegacyExternalStorage="true"
         android:hardwareAccelerated="true"

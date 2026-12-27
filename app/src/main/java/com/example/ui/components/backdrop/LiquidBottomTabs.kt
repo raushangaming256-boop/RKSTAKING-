@@ -2,7 +2,6 @@ package com.example.ui.components.backdrop
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -13,47 +12,46 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private val DockOuterShape = RoundedCornerShape(30.dp)
+private val DockPillShape = RoundedCornerShape(22.dp)
+private val DockTabClipShape = RoundedCornerShape(20.dp)
+private val DockBadgeRectShape = RoundedCornerShape(4.dp)
+
 /**
  * Backdrop Catalog: LiquidBottomTabs
- * Authentic Kyant0 / AndroidLiquidGlass signature liquid bottom navigation dock
- * with fluid sliding liquid capsule highlight pill driven by spring physics.
+ * GPU-accelerated liquid bottom navigation dock with zero-subcomposition spring sliding pill.
  */
 @Composable
 fun LiquidBottomTabs(
@@ -61,100 +59,96 @@ fun LiquidBottomTabs(
     tabsCount: Int,
     modifier: Modifier = Modifier,
     activeHighlightColor: Color = Color(0xFF007AFF),
+    isGlassActive: Boolean = true,
+    specularIntensity: Float = 0.70f,
+    chromaticGlow: Boolean = true,
+    backdropState: GlassBackdropState? = null,
+    blurRadiusDp: Float = 20f,
     content: @Composable RowScope.() -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
+    val safeCount = tabsCount.coerceAtLeast(1)
+    var rowWidthPx by remember { mutableIntStateOf(0) }
+    val activeIndex = selectedTabIndex().coerceIn(0, safeCount - 1)
+    val singleTabWidthPx = rowWidthPx.toFloat() / safeCount.toFloat()
+
+    val animatedPillTranslationX by animateFloatAsState(
+        targetValue = singleTabWidthPx * activeIndex,
+        animationSpec = spring(
+            dampingRatio = 0.80f,
+            stiffness = 520f
+        ),
+        label = "kyantLiquidSlidingPill"
+    )
+
+    val pillBgBrush = remember(activeHighlightColor, isDark) {
+        Brush.verticalGradient(
+            listOf(
+                activeHighlightColor.copy(alpha = if (isDark) 0.28f else 0.18f),
+                activeHighlightColor.copy(alpha = if (isDark) 0.16f else 0.08f)
+            )
+        )
+    }
+    val pillBorderBrush = remember(activeHighlightColor, isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDark) 0.65f else 0.95f),
+                activeHighlightColor.copy(alpha = 0.30f)
+            )
+        )
+    }
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = 14.dp,
-                shape = RoundedCornerShape(30.dp),
-                spotColor = if (isDark) Color(0x77000000) else Color(0x33000000),
-                ambientColor = if (isDark) Color(0x55000000) else Color(0x1A000000)
-            )
-            .clip(RoundedCornerShape(30.dp))
-            .background(
-                if (isDark) {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xCC17212B),
-                            Color(0xBF0E1621),
-                            Color(0xB317212B)
+            .then(
+                if (isGlassActive) {
+                    Modifier
+                        .liquidGlass(
+                            shape = DockOuterShape,
+                            surfaceColor = if (isDark) Color(0xDC0E1623) else Color(0xEBFFFFFF),
+                            highlightStart = Color.White.copy(alpha = if (isDark) 0.56f else 0.96f),
+                            highlightEnd = activeHighlightColor.copy(alpha = if (isDark) 0.26f else 0.22f),
+                            borderWidth = 1.2.dp,
+                            specularIntensity = specularIntensity,
+                            chromaticGlow = chromaticGlow,
+                            tintColor = activeHighlightColor
                         )
-                    )
                 } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xEBFFFFFF),
-                            Color(0xD9F0F4F8),
-                            Color(0xCCFFFFFF)
-                        )
-                    )
+                    Modifier
+                        .clip(DockOuterShape)
+                        .background(if (isDark) Color(0xFF141B27) else Color(0xFFFFFFFF))
+                        .border(1.dp, if (isDark) Color(0xFF263244) else Color(0xFFE2E8F0), DockOuterShape)
                 }
-            )
-            .border(
-                width = 1.2.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = if (isDark) 0.45f else 0.85f),
-                        activeHighlightColor.copy(alpha = if (isDark) 0.15f else 0.20f),
-                        Color.White.copy(alpha = if (isDark) 0.08f else 0.25f)
-                    )
-                ),
-                shape = RoundedCornerShape(30.dp)
             )
             .padding(horizontal = 6.dp, vertical = 5.dp)
     ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { rowWidthPx = it.width }
         ) {
-            val totalWidth = maxWidth
-            val singleTabWidth = totalWidth / tabsCount.coerceAtLeast(1)
-            val activeIndex = selectedTabIndex().coerceIn(0, (tabsCount - 1).coerceAtLeast(0))
-
-            // Signature Kyant Liquid Sliding Capsule Pill
-            val animatedPillOffset by animateDpAsState(
-                targetValue = singleTabWidth * activeIndex,
-                animationSpec = spring(
-                    dampingRatio = 0.72f,
-                    stiffness = 320f
-                ),
-                label = "kyantLiquidSlidingPill"
-            )
-
-            // Animated highlight glow pill under selected tab
-            Box(
-                modifier = Modifier
-                    .offset(x = animatedPillOffset)
-                    .width(singleTabWidth)
-                    .height(56.dp)
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
-                    .shadow(
-                        elevation = 6.dp,
-                        shape = RoundedCornerShape(22.dp),
-                        spotColor = activeHighlightColor.copy(alpha = 0.35f)
-                    )
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                activeHighlightColor.copy(alpha = if (isDark) 0.28f else 0.18f),
-                                activeHighlightColor.copy(alpha = if (isDark) 0.16f else 0.08f)
-                            )
+            // Pure GPU-layer sliding pill (no SubcomposeLayout, no layout pass per animation frame)
+            if (rowWidthPx > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(1f / safeCount.toFloat())
+                        .height(56.dp)
+                        .graphicsLayer {
+                            translationX = animatedPillTranslationX
+                        }
+                        .padding(horizontal = 3.dp, vertical = 2.dp)
+                        .graphicsLayer {
+                            this.shape = DockPillShape
+                            this.clip = true
+                        }
+                        .background(pillBgBrush)
+                        .border(
+                            width = 1.dp,
+                            brush = pillBorderBrush,
+                            shape = DockPillShape
                         )
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (isDark) 0.65f else 0.95f),
-                                activeHighlightColor.copy(alpha = 0.30f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(22.dp)
-                    )
-            )
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -168,7 +162,7 @@ fun LiquidBottomTabs(
 
 /**
  * Backdrop Catalog: LiquidBottomTab
- * Interactive tab item matching Kyant Backdrop Catalog specifications
+ * Interactive tab item with GPU-only scale feedback and lightweight badge nodes.
  */
 @Composable
 fun RowScope.LiquidBottomTab(
@@ -180,8 +174,8 @@ fun RowScope.LiquidBottomTab(
     activeColor: Color = Color(0xFF007AFF),
     badgeCount: Int? = null,
     badgeText: String? = null,
-    amountText: String? = null,
-    amountColor: Color = activeColor
+    @Suppress("UNUSED_PARAMETER") amountText: String? = null,
+    @Suppress("UNUSED_PARAMETER") amountColor: Color = activeColor
 ) {
     val isDark = isSystemInDarkTheme()
     val unselectedColor = if (isDark) Color(0xFF8E8E93) else Color(0xFF636366)
@@ -191,13 +185,16 @@ fun RowScope.LiquidBottomTab(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.88f
-            isSelected -> 1.06f
+            isPressed -> 0.92f
+            isSelected -> 1.04f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessHigh),
         label = "tabItemScale"
     )
+
+    val badgeBg = if (isSelected) activeColor else (if (isDark) Color(0xFF48484A) else Color(0xFF8E8E93))
+    val itemTint = if (isSelected) activeColor else unselectedColor
 
     Box(
         modifier = modifier
@@ -206,7 +203,7 @@ fun RowScope.LiquidBottomTab(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(20.dp))
+            .clip(DockTabClipShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null
@@ -229,48 +226,45 @@ fun RowScope.LiquidBottomTab(
                 modifier = Modifier.padding(horizontal = 2.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(24.dp),
+                    modifier = Modifier.size(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
-                        tint = if (isSelected) activeColor else unselectedColor,
+                        tint = itemTint,
                         modifier = Modifier.size(17.dp)
                     )
                 }
 
                 if (badgeCount != null && badgeCount > 0) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isSelected) activeColor else (if (isDark) Color(0xFF48484A) else Color(0xFF8E8E93)),
+                    Box(
                         modifier = Modifier
                             .offset(x = 6.dp, y = (-2).dp)
                             .size(13.dp)
+                            .background(badgeBg, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                fontSize = 7.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
+                        Text(
+                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 } else if (badgeText != null) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = if (isSelected) activeColor else (if (isDark) Color(0xFF48484A) else Color(0xFF8E8E93)),
+                    Box(
                         modifier = Modifier
                             .offset(x = 6.dp, y = (-2).dp)
+                            .background(badgeBg, DockBadgeRectShape)
+                            .padding(horizontal = 2.dp, vertical = 0.5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = badgeText,
                             fontSize = 6.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 0.5.dp)
+                            color = Color.White
                         )
                     }
                 }
@@ -280,7 +274,7 @@ fun RowScope.LiquidBottomTab(
                 text = title,
                 fontSize = 10.sp,
                 fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                color = if (isSelected) activeColor else unselectedColor,
+                color = itemTint,
                 letterSpacing = 0.1.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

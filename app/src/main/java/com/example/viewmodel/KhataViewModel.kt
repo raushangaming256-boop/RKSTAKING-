@@ -18,9 +18,15 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import android.util.LruCache
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
@@ -28,7 +34,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.ConcurrentHashMap
 
 private val ThreadLocalCurrencyFormatter = ThreadLocal.withInitial {
     DecimalFormat("#,##,##0.##").apply {
@@ -37,8 +42,18 @@ private val ThreadLocalCurrencyFormatter = ThreadLocal.withInitial {
     }
 }
 
-private fun fastFormatAmount(amount: Double): String {
-    return ThreadLocalCurrencyFormatter.get()?.format(amount) ?: String.format(Locale.US, "%.2f", amount)
+private val SmallIntStringCache = Array(1000) { it.toString() }
+private val AmountFormatCache = LruCache<Long, String>(1024)
+
+fun fastFormatAmount(amount: Double): String {
+    if (amount >= 0.0 && amount < 1000.0 && amount % 1.0 == 0.0) {
+        return SmallIntStringCache[amount.toInt()]
+    }
+    val key = java.lang.Double.doubleToRawLongBits(amount)
+    AmountFormatCache.get(key)?.let { return it }
+    val formatted = ThreadLocalCurrencyFormatter.get()?.format(amount) ?: String.format(Locale.US, "%.2f", amount)
+    AmountFormatCache.put(key, formatted)
+    return formatted
 }
 
 private val threadLocalChatDateFormatter = ThreadLocal.withInitial {
@@ -49,30 +64,32 @@ private val threadLocalChatTimeFormatter = ThreadLocal.withInitial {
     SimpleDateFormat("hh:mm a", Locale.getDefault())
 }
 
-private val chatDateHeaderCache = ConcurrentHashMap<Long, String>()
-private val chatTimeCache = ConcurrentHashMap<Long, String>()
+private val chatDateHeaderCache = LruCache<Long, String>(512)
+private val chatTimeCache = LruCache<Long, String>(512)
 
-fun fastGetChatDateHeader(timestamp: Long): String {
-    val now = System.currentTimeMillis()
-    val offset = TimeZone.getDefault().getOffset(timestamp)
+fun fastGetChatDateHeader(
+    timestamp: Long,
+    todayDayKey: Long = ((System.currentTimeMillis() + TimeZone.getDefault().getOffset(System.currentTimeMillis())) / 86_400_000L),
+    timeZone: TimeZone = TimeZone.getDefault()
+): String {
+    val offset = timeZone.getOffset(timestamp)
     val dayKey = (timestamp + offset) / 86_400_000L
-
-    val nowOffset = TimeZone.getDefault().getOffset(now)
-    val todayDayKey = (now + nowOffset) / 86_400_000L
     val diff = todayDayKey - dayKey
 
     if (diff == 0L) return "Today (आज)"
     if (diff == 1L) return "Yesterday (कल)"
 
-    return chatDateHeaderCache.computeIfAbsent(dayKey) {
-        threadLocalChatDateFormatter.get()?.format(Date(timestamp)) ?: "Ledger Entry"
-    }
+    chatDateHeaderCache.get(dayKey)?.let { return it }
+    val formatted = threadLocalChatDateFormatter.get()?.format(Date(timestamp)) ?: "Ledger Entry"
+    chatDateHeaderCache.put(dayKey, formatted)
+    return formatted
 }
 
 fun fastFormatChatTime(timestamp: Long): String {
-    return chatTimeCache.computeIfAbsent(timestamp) {
-        threadLocalChatTimeFormatter.get()?.format(Date(timestamp)) ?: ""
-    }
+    chatTimeCache.get(timestamp)?.let { return it }
+    val formatted = threadLocalChatTimeFormatter.get()?.format(Date(timestamp)) ?: ""
+    chatTimeCache.put(timestamp, formatted)
+    return formatted
 }
 
 @Immutable
@@ -127,23 +144,44 @@ class KhataViewModel(
     private val context: android.content.Context
 ) : ViewModel() {
 
+    private val autoBackupTrigger = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    private fun scheduleDebouncedBackup() {
+        autoBackupTrigger.tryEmit(Unit)
+    }
+
     init {
         // Run automatic local backup check lazily in background (zero impact on app open)
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(20_000)
+            kotlinx.coroutines.delay(60_000)
             try {
                 backupManager.performAutoLocalBackup()
                 backupManager.scheduleDailyMidnightBackup()
-            } catch (e: Exception) {
-                // Silently ignore
+            } catch (_: Exception) {
             }
+        }
+
+        // Long-debounced worker prevents full-DB JSON/ZIP thrashing on rapid entries or large datasets
+        @OptIn(FlowPreview::class)
+        viewModelScope.launch(Dispatchers.IO) {
+            autoBackupTrigger
+                .debounce(15_000L)
+                .collect {
+                    try {
+                        backupManager.performAutoLocalBackup()
+                    } catch (_: Exception) {
+                    }
+                }
         }
     }
 
     private val prefs = context.getSharedPreferences("okkhata_settings", android.content.Context.MODE_PRIVATE)
 
     val securityPin = MutableStateFlow(prefs.getString("security_pin", "") ?: "")
-    val isLocked = MutableStateFlow((prefs.getString("security_pin", "") ?: "").isNotEmpty())
+    val isLocked = MutableStateFlow(false)
     val upiId = MutableStateFlow(prefs.getString("upi_id", "pay@okkhata") ?: "pay@okkhata")
     val shopName = MutableStateFlow(prefs.getString("shop_name", "OkKhata") ?: "OkKhata")
     val showBackupHubDialogOnStart = MutableStateFlow(false)
@@ -156,6 +194,8 @@ class KhataViewModel(
     val isSmooth2Active = MutableStateFlow(prefs.getBoolean("smooth_2_active", true))
     val glassBlurIntensity = MutableStateFlow(prefs.getFloat("glass_blur_intensity", 20f))
     val glassTintIndex = MutableStateFlow(prefs.getInt("glass_tint_index", 0))
+    val customThemeColorEnabled = MutableStateFlow(prefs.getBoolean("custom_theme_color_enabled", false))
+    val customThemeColorArgb = MutableStateFlow(prefs.getInt("custom_theme_color_argb", 0xFF0EA5E9.toInt()))
     val specularIntensity = MutableStateFlow(prefs.getFloat("specular_intensity", 0.70f))
     val chromaticGlowEnabled = MutableStateFlow(prefs.getBoolean("chromatic_glow_enabled", true))
     val grainOverlayEnabled = MutableStateFlow(prefs.getBoolean("grain_overlay_enabled", false))
@@ -163,6 +203,7 @@ class KhataViewModel(
     val isSystemCrossWindowBlurEnabled = MutableStateFlow(true)
     val systemBlurAutoSync = MutableStateFlow(prefs.getBoolean("system_blur_auto_sync", true))
     val zeroLagEngineActive = MutableStateFlow(prefs.getBoolean("zero_lag_engine_active", true))
+    val isPcModeActive = MutableStateFlow(prefs.getBoolean("pc_mode_active", false))
     val isKitsuneTheme = MutableStateFlow(prefs.getBoolean("kitsune_theme_active", true))
     val isIosModeActive = MutableStateFlow(prefs.getBoolean("ios_mode_active", true))
     val isNothingTheme = MutableStateFlow(prefs.getBoolean("nothing_theme_active", false))
@@ -193,6 +234,7 @@ class KhataViewModel(
     val kitsuneSELinuxMode = MutableStateFlow(prefs.getString("kitsune_selinux_mode", "Enforcing") ?: "Enforcing")
     val kitsuneZygoteWarmupActive = MutableStateFlow(prefs.getBoolean("kitsune_zygote_warmup_active", true))
     val mass4xEngineActive = MutableStateFlow(prefs.getBoolean("mass_4x_engine_active", true))
+    val mass32xEngineActive = MutableStateFlow(prefs.getBoolean("mass_32x_engine_active", true))
     val display90HzActive = MutableStateFlow(prefs.getBoolean("display_90hz_active", true))
     val touch240HzActive = MutableStateFlow(prefs.getBoolean("touch_240hz_active", true))
     val screenCraftLiquidGlassActive = MutableStateFlow(prefs.getBoolean("screencraft_liquid_glass_active", true))
@@ -237,16 +279,39 @@ class KhataViewModel(
         isGlassActive.value = active
     }
 
+    fun setOriginalLiquidGlass(active: Boolean) {
+        prefs.edit()
+            .putBoolean("glass_active", active)
+            .putBoolean("screencraft_liquid_glass_active", active)
+            .apply()
+        isGlassActive.value = active
+        screenCraftLiquidGlassActive.value = active
+    }
+
     fun setSmooth2Active(active: Boolean) {
-        prefs.edit().putBoolean("smooth_2_active", active).apply()
         isSmooth2Active.value = active
         if (active) {
-            setGlassMode(true)
-            setSmoothUiEnabled(true)
-            setCpuGpuTurboMode(true)
-            setGooglePhotosAnimation(true)
-            setAndroid17Animation(true)
-            setZeroLagEngineActive(true)
+            prefs.edit()
+                .putBoolean("smooth_2_active", true)
+                .putBoolean("glass_active", true)
+                .putBoolean("smooth_ui_enabled", true)
+                .putBoolean("cpu_gpu_turbo_mode", true)
+                .putFloat("animation_duration", 140f)
+                .putBoolean("google_photos_animation_active", true)
+                .putBoolean("android17_animation_active", true)
+                .putString("animation_style", "Android 17 Spring")
+                .putBoolean("zero_lag_engine_active", true)
+                .apply()
+            isGlassActive.value = true
+            smoothUiEnabled.value = true
+            cpuGpuTurboMode.value = true
+            animationDuration.value = 140f
+            isGooglePhotosAnimation.value = true
+            isAndroid17Animation.value = true
+            animationStyle.value = "Android 17 Spring"
+            zeroLagEngineActive.value = true
+        } else {
+            prefs.edit().putBoolean("smooth_2_active", false).apply()
         }
     }
 
@@ -256,8 +321,26 @@ class KhataViewModel(
     }
 
     fun setGlassTintIndex(index: Int) {
-        prefs.edit().putInt("glass_tint_index", index).apply()
+        prefs.edit()
+            .putInt("glass_tint_index", index)
+            .putBoolean("custom_theme_color_enabled", false)
+            .apply()
         glassTintIndex.value = index
+        customThemeColorEnabled.value = false
+    }
+
+    fun setCustomThemeColorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("custom_theme_color_enabled", enabled).apply()
+        customThemeColorEnabled.value = enabled
+    }
+
+    fun setCustomThemeColorArgb(argb: Int) {
+        prefs.edit()
+            .putInt("custom_theme_color_argb", argb)
+            .putBoolean("custom_theme_color_enabled", true)
+            .apply()
+        customThemeColorArgb.value = argb
+        customThemeColorEnabled.value = true
     }
 
     fun setSpecularIntensity(intensity: Float) {
@@ -298,35 +381,118 @@ class KhataViewModel(
         zeroLagEngineActive.value = active
     }
 
+    fun setPcModeActive(active: Boolean) {
+        isPcModeActive.value = active
+        if (active) {
+            prefs.edit()
+                .putBoolean("pc_mode_active", true)
+                .putBoolean("zero_lag_engine_active", true)
+                .putBoolean("cpu_gpu_turbo_mode", true)
+                .putBoolean("unity_60fps_active", true)
+                .putBoolean("display_90hz_active", true)
+                .putBoolean("touch_240hz_active", true)
+                .putBoolean("smooth_ui_enabled", true)
+                .putBoolean("kitsune_module_core_active", true)
+                .putBoolean("kitsune_module_frame_pacer_active", true)
+                .putBoolean("kitsune_module_sqlite_cache_active", true)
+                .putBoolean("chrome_compositor_4x_smooth", true)
+                .putBoolean("kitsune_zygote_warmup_active", true)
+                .putBoolean("mass_4x_engine_active", true)
+                .putBoolean("mass_32x_engine_active", true)
+                .putBoolean("android17_animation_active", true)
+                .putBoolean("google_photos_animation_active", true)
+                .putFloat("animation_duration", 120f)
+                .apply()
+            zeroLagEngineActive.value = true
+            cpuGpuTurboMode.value = true
+            isUnity60FpsActive.value = true
+            display90HzActive.value = true
+            touch240HzActive.value = true
+            smoothUiEnabled.value = true
+            kitsuneModuleCoreActive.value = true
+            kitsuneModuleFramePacerActive.value = true
+            kitsuneModuleSqliteCacheActive.value = true
+            chromeCompositor4xSmooth.value = true
+            kitsuneZygoteWarmupActive.value = true
+            mass4xEngineActive.value = true
+            mass32xEngineActive.value = true
+            isAndroid17Animation.value = true
+            isGooglePhotosAnimation.value = true
+            animationDuration.value = 120f
+            // Lightweight background SQLite warm-up (aggregates & customer list only — zero full-tx stall)
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    repository.customerLedgerAggregates.first()
+                    repository.allCustomers.first()
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            prefs.edit()
+                .putBoolean("pc_mode_active", false)
+                .apply()
+        }
+    }
+
     fun setIosModeActive(active: Boolean) {
-        prefs.edit().putBoolean("ios_mode_active", active).apply()
         isIosModeActive.value = active
         if (active) {
-            prefs.edit().putBoolean("kitsune_theme_active", false).apply()
+            prefs.edit()
+                .putBoolean("ios_mode_active", true)
+                .putBoolean("kitsune_theme_active", false)
+                .putBoolean("cyber_2070_theme_active", false)
+                .putBoolean("nothing_theme_active", false)
+                .putString("dark_mode_setting", "Dark Mode OFF")
+                .putBoolean("use_dynamic_color", false)
+                .putBoolean("unity_60fps_active", true)
+                .putBoolean("cpu_gpu_turbo_mode", true)
+                .putBoolean("zero_lag_engine_active", true)
+                .putBoolean("smooth_ui_enabled", true)
+                .putBoolean("glass_active", true)
+                .putBoolean("smooth_2_active", true)
+                .putFloat("animation_duration", 140f)
+                .putBoolean("google_photos_animation_active", true)
+                .putBoolean("android17_animation_active", true)
+                .putString("animation_style", "Android 17 Spring")
+                .apply()
             isKitsuneTheme.value = false
-            set2070Theme(false)
-            setNothingTheme(false)
-            setDarkModeSetting("Dark Mode OFF")
-            setUseDynamicColor(false)
-            setUnity60FpsActive(true)
-            setCpuGpuTurboMode(true)
-            setZeroLagEngineActive(true)
-            setSmoothUiEnabled(true)
-            setGlassMode(true)
-            setSmooth2Active(true)
+            is2070Theme.value = false
+            isNothingTheme.value = false
+            darkModeSetting.value = "Dark Mode OFF"
+            useDynamicColor.value = false
+            isUnity60FpsActive.value = true
+            cpuGpuTurboMode.value = true
+            zeroLagEngineActive.value = true
+            smoothUiEnabled.value = true
+            isGlassActive.value = true
+            isSmooth2Active.value = true
+            animationDuration.value = 140f
+            isGooglePhotosAnimation.value = true
+            isAndroid17Animation.value = true
+            animationStyle.value = "Android 17 Spring"
+        } else {
+            prefs.edit().putBoolean("ios_mode_active", false).apply()
         }
     }
 
     fun setKitsuneTheme(active: Boolean) {
-        prefs.edit().putBoolean("kitsune_theme_active", active).apply()
         isKitsuneTheme.value = active
         if (active) {
-            prefs.edit().putBoolean("ios_mode_active", false).apply()
+            prefs.edit()
+                .putBoolean("kitsune_theme_active", true)
+                .putBoolean("ios_mode_active", false)
+                .putBoolean("cyber_2070_theme_active", false)
+                .putBoolean("nothing_theme_active", false)
+                .putBoolean("use_dynamic_color", false)
+                .putBoolean("smooth_ui_enabled", true)
+                .apply()
             isIosModeActive.value = false
-            set2070Theme(false)
-            setNothingTheme(false)
-            setUseDynamicColor(false)
-            setSmoothUiEnabled(true)
+            is2070Theme.value = false
+            isNothingTheme.value = false
+            useDynamicColor.value = false
+            smoothUiEnabled.value = true
+        } else {
+            prefs.edit().putBoolean("kitsune_theme_active", false).apply()
         }
     }
 
@@ -464,6 +630,31 @@ class KhataViewModel(
         mass4xEngineActive.value = enabled
     }
 
+    fun setMass32xEngineActive(enabled: Boolean) {
+        mass32xEngineActive.value = enabled
+        if (enabled) {
+            prefs.edit()
+                .putBoolean("mass_32x_engine_active", true)
+                .putBoolean("mass_4x_engine_active", true)
+                .putBoolean("display_90hz_active", true)
+                .putBoolean("touch_240hz_active", true)
+                .putBoolean("unity_60fps_active", true)
+                .putBoolean("zero_lag_engine_active", true)
+                .putBoolean("cpu_gpu_turbo_mode", true)
+                .putBoolean("smooth_ui_enabled", true)
+                .apply()
+            mass4xEngineActive.value = true
+            display90HzActive.value = true
+            touch240HzActive.value = true
+            isUnity60FpsActive.value = true
+            zeroLagEngineActive.value = true
+            cpuGpuTurboMode.value = true
+            smoothUiEnabled.value = true
+        } else {
+            prefs.edit().putBoolean("mass_32x_engine_active", false).apply()
+        }
+    }
+
     fun setDisplay90HzActive(enabled: Boolean) {
         prefs.edit().putBoolean("display_90hz_active", enabled).apply()
         display90HzActive.value = enabled
@@ -485,21 +676,42 @@ class KhataViewModel(
     }
 
     fun flushKitsuneCacheAndBoost() {
-        setKitsuneModuleCoreActive(true)
-        setKitsuneModuleFramePacerActive(true)
-        setKitsuneModuleSqliteCacheActive(true)
-        setChromeCompositor4xSmooth(true)
-        setKitsuneZygiskEnabled(true)
-        setKitsuneMagiskHideEnabled(true)
-        setKitsuneZygoteWarmupActive(true)
-        setMass4xEngineActive(true)
-        setDisplay90HzActive(true)
-        setTouch240HzActive(true)
-        setScreenCraftLiquidGlassActive(true)
-        setScreenCraftBottomScrollBarActive(true)
-        setZeroLagEngineActive(true)
-        setCpuGpuTurboMode(true)
-        setSmoothUiEnabled(true)
+        prefs.edit()
+            .putBoolean("kitsune_module_core_active", true)
+            .putBoolean("kitsune_module_frame_pacer_active", true)
+            .putBoolean("kitsune_module_sqlite_cache_active", true)
+            .putBoolean("chrome_compositor_4x_smooth", true)
+            .putBoolean("kitsune_zygisk_enabled", true)
+            .putBoolean("kitsune_magiskhide_enabled", true)
+            .putBoolean("kitsune_zygote_warmup_active", true)
+            .putBoolean("mass_4x_engine_active", true)
+            .putBoolean("mass_32x_engine_active", true)
+            .putBoolean("display_90hz_active", true)
+            .putBoolean("touch_240hz_active", true)
+            .putBoolean("screencraft_liquid_glass_active", true)
+            .putBoolean("screencraft_bottom_scrollbar_active", true)
+            .putBoolean("zero_lag_engine_active", true)
+            .putBoolean("cpu_gpu_turbo_mode", true)
+            .putBoolean("smooth_ui_enabled", true)
+            .putFloat("animation_duration", 140f)
+            .apply()
+        kitsuneModuleCoreActive.value = true
+        kitsuneModuleFramePacerActive.value = true
+        kitsuneModuleSqliteCacheActive.value = true
+        chromeCompositor4xSmooth.value = true
+        kitsuneZygiskEnabled.value = true
+        kitsuneMagiskHideEnabled.value = true
+        kitsuneZygoteWarmupActive.value = true
+        mass4xEngineActive.value = true
+        mass32xEngineActive.value = true
+        display90HzActive.value = true
+        touch240HzActive.value = true
+        screenCraftLiquidGlassActive.value = true
+        screenCraftBottomScrollBarActive.value = true
+        zeroLagEngineActive.value = true
+        cpuGpuTurboMode.value = true
+        smoothUiEnabled.value = true
+        animationDuration.value = 140f
     }
 
     fun setAppResolution(resolution: String) {
@@ -643,18 +855,15 @@ class KhataViewModel(
 
     private val ledgerAggregatesFlow = combine(
         repository.allCustomers,
-        repository.allTransactions
-    ) { customers, transactions ->
-        val balanceMap = HashMap<Int, Double>(customers.size.coerceAtLeast(16))
-        val lastTxMap = HashMap<Int, Long>(customers.size.coerceAtLeast(16))
-        for (tx in transactions) {
-            if (tx.isDeleted) continue
-            val delta = if (tx.isCredit) tx.amount else -tx.amount
-            balanceMap[tx.customerId] = (balanceMap[tx.customerId] ?: 0.0) + delta
-            val curLast = lastTxMap[tx.customerId] ?: 0L
-            if (tx.timestamp > curLast) {
-                lastTxMap[tx.customerId] = tx.timestamp
-            }
+        repository.customerLedgerAggregates
+    ) { customers, aggregatesList ->
+        val cap = customers.size.coerceAtLeast(16)
+        val balanceMap = HashMap<Int, Double>(cap)
+        val lastTxMap = HashMap<Int, Long>(cap)
+        for (i in 0 until aggregatesList.size) {
+            val row = aggregatesList[i]
+            balanceMap[row.customerId] = row.netBalance
+            lastTxMap[row.customerId] = row.lastTxTime
         }
 
         var totalDue = 0.0
@@ -662,8 +871,8 @@ class KhataViewModel(
         var dueCount = 0
         var advCount = 0
 
-        for (customer in customers) {
-            val netBalance = balanceMap[customer.id] ?: 0.0
+        for (i in 0 until customers.size) {
+            val netBalance = balanceMap[customers[i].id] ?: 0.0
             if (netBalance > 0) {
                 totalDue += netBalance
                 dueCount++
@@ -687,6 +896,7 @@ class KhataViewModel(
     // Financial business summary for header component
     val khataSummary: StateFlow<KhataSummary> = ledgerAggregatesFlow
         .map { it.summary }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -727,9 +937,9 @@ class KhataViewModel(
 
             val absVal = kotlin.math.abs(netBalance)
             val formattedAmt = fastFormatAmount(absVal)
-            val colorIdx = kotlin.math.abs(customer.name.hashCode()) % QuickAvatarColors.size
+            val colorIdx = (customer.name.hashCode() and 0x7FFFFFFF) % QuickAvatarColors.size
             val avatarHex = QuickAvatarColors[colorIdx]
-            val initial = if (customer.name.isNotEmpty()) customer.name.take(1).uppercase() else "?"
+            val initial = if (customer.name.isNotEmpty()) customer.name[0].uppercaseChar().toString() else "?"
             val phoneDisp = if (customer.phone.isNotEmpty()) customer.phone else if (customer.address.isNotEmpty()) customer.address else "Active Ledger"
 
             resultList.add(
@@ -766,66 +976,113 @@ class KhataViewModel(
     private val _selectedCustomerId = MutableStateFlow<Int?>(null)
     val selectedCustomerId: StateFlow<Int?> = _selectedCustomerId
 
+    fun getCachedCustomerUiModel(customerId: Int): CustomerUiModel? {
+        val list = customerUiModels.value
+        for (i in 0 until list.size) {
+            if (list[i].customer.id == customerId) return list[i]
+        }
+        return null
+    }
+
+    private val _activeTransactionsLimit = MutableStateFlow(120)
+
+    fun loadMoreTransactions() {
+        _activeTransactionsLimit.value = (_activeTransactionsLimit.value + 150).coerceAtMost(5000)
+    }
+
     fun selectCustomer(id: Int?) {
+        if (_selectedCustomerId.value != id) {
+            _activeTransactionsLimit.value = 120
+        }
         _selectedCustomerId.value = id
     }
 
-    val activeCustomerUiModel: StateFlow<CustomerUiModel?> = combine(
-        _selectedCustomerId,
-        repository.allCustomers,
-        repository.allTransactions
-    ) { id, customers, transactions ->
-        if (id == null) return@combine null
-        val customer = customers.find { it.id == id } ?: return@combine null
-        val txs = transactions.filter { it.customerId == id && !it.isDeleted }
-        val netBalance = txs.sumOf { if (it.isCredit) it.amount else -it.amount }
-        val lastTxTime = txs.maxOfOrNull { it.timestamp }
-        val absVal = kotlin.math.abs(netBalance)
-        val formattedAmt = String.format(java.util.Locale.getDefault(), "%,.2f", absVal).removeSuffix(".00")
-        val colorIdx = kotlin.math.abs(customer.name.hashCode()) % QuickAvatarColors.size
-        val avatarHex = QuickAvatarColors[colorIdx]
-        val initial = if (customer.name.isNotEmpty()) customer.name.take(1).uppercase() else "?"
-        val phoneDisp = if (customer.phone.isNotEmpty()) customer.phone else if (customer.address.isNotEmpty()) customer.address else "Active Ledger"
-
-        CustomerUiModel(
-            customer = customer,
-            netBalance = netBalance,
-            formattedBalance = formattedAmt,
-            initialChar = initial,
-            avatarColorHex = avatarHex,
-            phoneDisplay = phoneDisp,
-            lastTransactionTime = lastTxTime
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeCustomerTotalTxCount: StateFlow<Int> = _selectedCustomerId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(0) else repository.getAllCustomerTransactionsCount(id)
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0
         )
-    }
-    .flowOn(Dispatchers.Default)
-    .stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = null
-    )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val activeTransactionsList: StateFlow<List<TransactionEntity>> = combine(
         _selectedCustomerId,
-        repository.allTransactions
-    ) { id, transactions ->
-        if (id == null) return@combine emptyList()
-        transactions.filter { it.customerId == id }.sortedBy { it.timestamp }
-    }
-    .flowOn(Dispatchers.Default)
-    .stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
+        _activeTransactionsLimit
+    ) { id, limit -> id to limit }
+        .distinctUntilChanged()
+        .flatMapLatest { (id, limit) ->
+            if (id == null) {
+                flowOf(emptyList())
+            } else {
+                // Paginated query via composite index; reverse in O(N) for chat order (instant even with 50k+ rows)
+                repository.getRecentTransactionsForCustomer(id, limit).map { it.asReversed() }
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeCustomerUiModel: StateFlow<CustomerUiModel?> = _selectedCustomerId
+        .flatMapLatest { id ->
+            if (id == null) {
+                flowOf(null)
+            } else {
+                combine(
+                    repository.getCustomerByIdFlow(id),
+                    repository.getCustomerLedgerAggregate(id)
+                ) { customer, aggregate ->
+                    if (customer == null) return@combine null
+                    val netBalance = aggregate?.netBalance ?: 0.0
+                    val lastTxTime = aggregate?.lastTxTime
+                    val absVal = kotlin.math.abs(netBalance)
+                    val formattedAmt = fastFormatAmount(absVal)
+                    val colorIdx = (customer.name.hashCode() and 0x7FFFFFFF) % QuickAvatarColors.size
+                    val avatarHex = QuickAvatarColors[colorIdx]
+                    val initial = if (customer.name.isNotEmpty()) customer.name[0].uppercaseChar().toString() else "?"
+                    val phoneDisp = if (customer.phone.isNotEmpty()) customer.phone else if (customer.address.isNotEmpty()) customer.address else "Active Ledger"
+
+                    CustomerUiModel(
+                        customer = customer,
+                        netBalance = netBalance,
+                        formattedBalance = formattedAmt,
+                        initialChar = initial,
+                        avatarColorHex = avatarHex,
+                        phoneDisplay = phoneDisp,
+                        lastTransactionTime = lastTxTime,
+                        avatarColor = PrecomputedAvatarColors[colorIdx],
+                        avatarBgColor = PrecomputedAvatarBgColors[colorIdx],
+                        avatarBorderColor = PrecomputedAvatarBorderColors[colorIdx]
+                    )
+                }
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null
+        )
 
     // Pre-computed, background-thread isolated transaction groups (Zero UI thread lag during chat scroll)
     val activeGroupedTransactions: StateFlow<List<TransactionGroup>> = activeTransactionsList
         .map { transactions ->
             if (transactions.isEmpty()) return@map emptyList()
+            val tz = TimeZone.getDefault()
+            val now = System.currentTimeMillis()
+            val todayDayKey = (now + tz.getOffset(now)) / 86_400_000L
             val groupsMap = LinkedHashMap<String, MutableList<TransactionEntity>>()
             for (tx in transactions) {
-                val header = fastGetChatDateHeader(tx.timestamp)
-                groupsMap.getOrPut(header) { mutableListOf() }.add(tx)
+                val header = fastGetChatDateHeader(tx.timestamp, todayDayKey, tz)
+                groupsMap.getOrPut(header) { ArrayList() }.add(tx)
             }
             groupsMap.map { (header, txList) -> TransactionGroup(header, txList) }
         }
@@ -846,13 +1103,7 @@ class KhataViewModel(
                 launch(Dispatchers.Main) {
                     onComplete(newId.toInt())
                 }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             }
         }
     }
@@ -880,13 +1131,7 @@ class KhataViewModel(
                 launch(Dispatchers.Main) {
                     onComplete(true)
                 }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             } else {
                 launch(Dispatchers.Main) {
                     onComplete(false)
@@ -914,13 +1159,7 @@ class KhataViewModel(
                 launch(Dispatchers.Main) {
                     onComplete(true)
                 }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             } else {
                 launch(Dispatchers.Main) {
                     onComplete(false)
@@ -935,13 +1174,7 @@ class KhataViewModel(
             if (_selectedCustomerId.value == id) {
                 _selectedCustomerId.value = null
             }
-            launch(Dispatchers.IO) {
-                try {
-                    backupManager.performAutoLocalBackup()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            scheduleDebouncedBackup()
         }
     }
 
@@ -958,18 +1191,12 @@ class KhataViewModel(
                     timestamp = System.currentTimeMillis()
                 )
                 repository.insertTransaction(tx)
-                
+
                 // Trigger Soundbox alert
                 lastAddedTransactionEvent.value = tx
 
-                // Perform auto backup asynchronously without blocking data flow
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                // Debounced background auto-backup (zero SQLite lock / disk contention)
+                scheduleDebouncedBackup()
             }
         }
     }
@@ -982,8 +1209,7 @@ class KhataViewModel(
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val transactions = repository.allTransactions.first()
-            val existing = transactions.find { it.id == id }
+            val existing = repository.getTransactionById(id)
             if (existing != null && newAmount > 0) {
                 val updated = existing.copy(
                     amount = newAmount,
@@ -995,13 +1221,7 @@ class KhataViewModel(
                 )
                 repository.insertTransaction(updated)
                 launch(Dispatchers.Main) { onComplete(true) }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             } else {
                 launch(Dispatchers.Main) { onComplete(false) }
             }
@@ -1010,8 +1230,7 @@ class KhataViewModel(
 
     fun softDeleteTransaction(id: Int, onComplete: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            val transactions = repository.allTransactions.first()
-            val existing = transactions.find { it.id == id }
+            val existing = repository.getTransactionById(id)
             if (existing != null) {
                 val updated = existing.copy(
                     isDeleted = true,
@@ -1019,21 +1238,14 @@ class KhataViewModel(
                 )
                 repository.insertTransaction(updated)
                 launch(Dispatchers.Main) { onComplete() }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             }
         }
     }
 
     fun restoreTransaction(id: Int, onComplete: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            val transactions = repository.allTransactions.first()
-            val existing = transactions.find { it.id == id }
+            val existing = repository.getTransactionById(id)
             if (existing != null) {
                 val updated = existing.copy(
                     isDeleted = false,
@@ -1041,13 +1253,7 @@ class KhataViewModel(
                 )
                 repository.insertTransaction(updated)
                 launch(Dispatchers.Main) { onComplete() }
-                launch(Dispatchers.IO) {
-                    try {
-                        backupManager.performAutoLocalBackup()
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
+                scheduleDebouncedBackup()
             }
         }
     }
@@ -1055,13 +1261,7 @@ class KhataViewModel(
     fun deleteTransaction(id: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.deleteTransaction(id)
-            launch(Dispatchers.IO) {
-                try {
-                    backupManager.performAutoLocalBackup()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            scheduleDebouncedBackup()
         }
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -51,16 +54,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -78,7 +89,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.R
 import com.example.data.CustomerEntity
 import com.example.data.TransactionEntity
@@ -114,30 +127,18 @@ private fun rememberScrollGearFeedback(
     // Keeps scroll butter-smooth at 120 FPS indefinitely with zero lag
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OkKhataApp(viewModel: KhataViewModel) {
-    val context = LocalContext.current
-    val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
-    val securityPin by viewModel.securityPin.collectAsStateWithLifecycle()
-    val shopName by viewModel.shopName.collectAsStateWithLifecycle()
-    val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
-    val customerUiModels by viewModel.customerUiModels.collectAsStateWithLifecycle()
-    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val isSortedByAmount by viewModel.isSortedByAmount.collectAsStateWithLifecycle()
-    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
-    val isSmooth2Active by viewModel.isSmooth2Active.collectAsStateWithLifecycle()
-    val isKitsuneTheme by viewModel.isKitsuneTheme.collectAsStateWithLifecycle()
-    val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
-    val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
-    val isAndroid17Animation by viewModel.isAndroid17Animation.collectAsStateWithLifecycle()
-    val isGooglePhotosAnimation by viewModel.isGooglePhotosAnimation.collectAsStateWithLifecycle()
-    val animStyle by viewModel.animationStyle.collectAsStateWithLifecycle()
-    val animDurationFloat by viewModel.animationDuration.collectAsStateWithLifecycle()
-    val animDuration = animDurationFloat.toInt().coerceIn(100, 600)
-    val appResolution by viewModel.appResolution.collectAsStateWithLifecycle()
+    val rootRippleState = rememberWaterRippleState()
 
+    val lastTxEvent by viewModel.lastAddedTransactionEvent.collectAsStateWithLifecycle()
+    LaunchedEffect(lastTxEvent?.id, lastTxEvent?.timestamp) {
+        if (lastTxEvent != null) {
+            rootRippleState.trigger(Offset.Unspecified)
+        }
+    }
+
+    val appResolution by viewModel.appResolution.collectAsStateWithLifecycle()
     val currentDensity = androidx.compose.ui.platform.LocalDensity.current
     val customDensity = remember(appResolution, currentDensity) {
         val scale = when {
@@ -145,635 +146,1023 @@ fun OkKhataApp(viewModel: KhataViewModel) {
             appResolution.contains("720p") || appResolution.contains("Smooth") -> 0.92f
             else -> 1.0f
         }
-        androidx.compose.ui.unit.Density(
+        if (scale == 1.0f) currentDensity
+        else androidx.compose.ui.unit.Density(
             density = currentDensity.density * scale,
             fontScale = currentDensity.fontScale
         )
     }
 
-    val mass4xEngineActive by viewModel.mass4xEngineActive.collectAsStateWithLifecycle()
-    val display90HzActive by viewModel.display90HzActive.collectAsStateWithLifecycle()
-    val touch240HzActive by viewModel.touch240HzActive.collectAsStateWithLifecycle()
-    val screenCraftLiquidGlassActive by viewModel.screenCraftLiquidGlassActive.collectAsStateWithLifecycle()
-    val screenCraftBottomScrollBarActive by viewModel.screenCraftBottomScrollBarActive.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
-    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
     val isDark = isSystemInDarkTheme()
     val dashboardListState = rememberLazyListState()
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    val topBarHeightDp = with(customDensity) { topBarHeightPx.toDp() }
 
     var currentScreen by remember { mutableStateOf<AppScreen>(AppScreen.Dashboard) }
 
     // Dialog states
-    val updateInfo by viewModel.currentUpdateInfo.collectAsStateWithLifecycle()
-    val isUnity60FpsActive by viewModel.isUnity60FpsActive.collectAsStateWithLifecycle()
     var showAppUpdateDialog by remember { mutableStateOf(false) }
     var showAddCustomerDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showAiInsightsDialog by remember { mutableStateOf(false) }
-    var showKitsuneMaskDialog by remember { mutableStateOf(false) }
     var showTotalSummaryDialog by remember { mutableStateOf(false) }
     var showBackdropCatalogDialog by remember { mutableStateOf(false) }
-    var isTopToolsExpanded by remember { mutableStateOf(false) }
 
     // Quick Add Transaction state directly from customer list
     var quickAddTxCustomer by remember { mutableStateOf<com.example.data.CustomerEntity?>(null) }
     var quickAddIsCredit by remember { mutableStateOf(true) }
 
+    val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
+    val activeTintPreset = GLASS_TINT_PRESETS[safeTint]
+    val resolvedTintColor: Color? = when {
+        customColorEnabled -> Color(customColorArgb)
+        safeTint > 0 -> activeTintPreset.color
+        else -> null
+    }
+    val rootBgBrush = remember(isDark, resolvedTintColor) {
+        Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(
+                    (resolvedTintColor?.copy(alpha = 0.16f) ?: Color(0xFF0E1729)),
+                    Color(0xFF080C15),
+                    Color(0xFF05080F)
+                )
+            } else {
+                listOf(
+                    (resolvedTintColor?.copy(alpha = 0.10f) ?: Color(0xFFEAF0F8)),
+                    Color(0xFFF5F7FB),
+                    Color(0xFFFFFFFF)
+                )
+            }
+        )
+    }
+
     androidx.compose.runtime.CompositionLocalProvider(
         androidx.compose.ui.platform.LocalDensity provides customDensity
     ) {
-        // Full-screen iOS / Kyant Dynamic Ambient Mesh Wallpaper
-        // Runs behind TopAppBar, Status Bar, Content, and Bottom Navigation Dock
-        val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
-        val activeTintPreset = GLASS_TINT_PRESETS[safeTint]
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (isDark) {
-                            listOf(
-                                (if (safeTint > 0) activeTintPreset.color.copy(alpha = 0.14f) else Color(0xFF131D31)),
-                                Color(0xFF090D16),
-                                Color(0xFF070B12)
-                            )
-                        } else {
-                            listOf(
-                                (if (safeTint > 0) activeTintPreset.color.copy(alpha = 0.08f) else Color(0xFFEEF2F6)),
-                                Color(0xFFF6F8FC),
-                                Color(0xFFFFFFFF)
-                            )
-                        }
-                    )
-                )
+                .background(rootBgBrush)
         ) {
-
-            Scaffold(
-                containerColor = Color.Transparent,
-                topBar = {
-                    if (currentScreen is AppScreen.Dashboard) {
-                TopAppBar(
-                    title = {
-                        val netBal = khataSummary.totalDue - khataSummary.totalAdvance
-                        val isNetPositive = netBal >= 0
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .bounceClickable {
-                                    showTotalSummaryDialog = true
-                                }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                                .testTag("top_bar_shop_name_total_btn")
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFF10B981).copy(alpha = if (isDark) 0.18f else 0.12f),
-                                border = BorderStroke(1.2.dp, Color(0xFF10B981).copy(alpha = 0.40f)),
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountBalanceWallet,
-                                        contentDescription = "Wallet",
-                                        tint = Color(0xFF10B981),
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = shopName.ifBlank { "OkKhata" },
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 17.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = (if (isNetPositive) Color(0xFF10B981) else Color(0xFFEF4444)).copy(alpha = 0.14f),
-                                        border = BorderStroke(0.6.dp, (if (isNetPositive) Color(0xFF10B981) else Color(0xFFEF4444)).copy(alpha = 0.35f))
-                                    ) {
-                                        Text(
-                                            text = if (isNetPositive) "बाकी" else "एडवांस",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isNetPositive) Color(0xFF10B981) else Color(0xFFEF4444),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "कुल हिसाब:",
-                                        fontSize = 12.sp,
-                                        color = okTextMuted,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = "₹${formatAmount(kotlin.math.abs(netBal))}",
-                                        fontSize = 13.sp,
-                                        color = if (isNetPositive) Color(0xFF10B981) else Color(0xFFEF4444),
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.ChevronRight,
-                                        contentDescription = "View Ledger Summary",
-                                        tint = if (isNetPositive) Color(0xFF10B981) else Color(0xFFEF4444),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    actions = {
-                        val isDark = isSystemInDarkTheme()
-                        val toolsRotationAngle by animateFloatAsState(
-                            targetValue = if (isTopToolsExpanded) 90f else 0f,
-                            animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
-                            label = "toolsRotation"
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            // Animated Expandable Quick Tools Capsule
-                            AnimatedVisibility(
-                                visible = isTopToolsExpanded,
-                                enter = fadeIn(animationSpec = tween(180)) + expandHorizontally(
-                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-                                    expandFrom = Alignment.End
-                                ),
-                                exit = fadeOut(animationSpec = tween(140)) + shrinkHorizontally(
-                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-                                    shrinkTowards = Alignment.End
-                                )
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (isDark) Color(0xD91A2234) else Color(0xE6FFFFFF),
-                                    border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.75f)),
-                                    modifier = Modifier.padding(end = 4.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                    ) {
-                                        // 1. AI Insights
-                                        IconButton(
-                                            onClick = {
-                                                isTopToolsExpanded = false
-                                                viewModel.loadGoogleCloudAiInsights()
-                                                showAiInsightsDialog = true
-                                            },
-                                            modifier = Modifier.size(34.dp).testTag("ai_insights_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AutoAwesome,
-                                                contentDescription = "AI Business Insights",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // 2. Backup & Sync
-                                        IconButton(
-                                            onClick = {
-                                                isTopToolsExpanded = false
-                                                showBackupDialog = true
-                                            },
-                                            modifier = Modifier.size(34.dp).testTag("backup_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.CloudSync,
-                                                contentDescription = "Backup & Restore",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // 3. Lock App / Security PIN
-                                        IconButton(
-                                            onClick = {
-                                                isTopToolsExpanded = false
-                                                if (securityPin.isEmpty()) {
-                                                    showSettingsDialog = true
-                                                } else {
-                                                    viewModel.lockApp()
-                                                }
-                                            },
-                                            modifier = Modifier.size(34.dp).testTag("lock_toggle_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (securityPin.isNotEmpty()) Icons.Default.Lock else Icons.Default.LockOpen,
-                                                contentDescription = "Security PIN",
-                                                tint = if (securityPin.isNotEmpty()) MaterialTheme.colorScheme.primary else okTextMuted,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // 4. 120 FPS Apache Glass Quick Engine
-                                        IconButton(
-                                            onClick = {
-                                                isTopToolsExpanded = false
-                                                val next = !isGlassActive
-                                                viewModel.setGlassMode(next)
-                                                viewModel.setSmooth2Active(next)
-                                            },
-                                            modifier = Modifier.size(34.dp).testTag("quick_smoothness_toggle_topbar")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Bolt,
-                                                contentDescription = "120 FPS Apache Glass",
-                                                tint = if (isGlassActive) Color(0xFF00C853) else okTextMuted,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // 5. Backdrop Catalog 🔮
-                                        IconButton(
-                                            onClick = {
-                                                isTopToolsExpanded = false
-                                                showBackdropCatalogDialog = true
-                                            },
-                                            modifier = Modifier.size(34.dp).testTag("backdrop_catalog_topbar_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Layers,
-                                                contentDescription = "Backdrop Catalog",
-                                                tint = Color(0xFF007AFF),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        // 5. Online Update
-                                        if (updateInfo?.isUpdateAvailable == true) {
-                                            IconButton(
-                                                onClick = {
-                                                    isTopToolsExpanded = false
-                                                    showAppUpdateDialog = true
-                                                },
-                                                modifier = Modifier.size(34.dp).testTag("app_update_topbar_button")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.SystemUpdate,
-                                                        contentDescription = "Online Update",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(7.dp)
-                                                            .align(Alignment.TopEnd)
-                                                            .background(Color(0xFFE53935), CircleShape)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Single Quick-Tools Hub Button (toggles capsule with smooth animation)
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isTopToolsExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable { isTopToolsExpanded = !isTopToolsExpanded }
-                                    .testTag("top_tools_expand_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isTopToolsExpanded) Icons.Default.Close else Icons.Default.Widgets,
-                                        contentDescription = "Quick Tools Hub",
-                                        tint = if (isTopToolsExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .graphicsLayer { rotationZ = toolsRotationAngle }
-                                    )
-                                    if (!isTopToolsExpanded && updateInfo?.isUpdateAvailable == true) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = (-4).dp, y = 4.dp)
-                                                .background(Color(0xFFE53935), CircleShape)
-                                                .border(1.2.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Settings Button
-                            IconButton(
-                                onClick = {
-                                    isTopToolsExpanded = false
-                                    showSettingsDialog = true
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("settings_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "Settings",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (isGlassActive) {
-                            val activePreset = GLASS_TINT_PRESETS[glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)]
-                            if (isDark) {
-                                if (glassTintIndex == 0) Color(0xD917212B) else activePreset.color.copy(alpha = 0.16f)
-                            } else {
-                                if (glassTintIndex == 0) Color(0xEBF8FAFC) else activePreset.color.copy(alpha = 0.12f)
-                            }
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                    ),
-                    modifier = Modifier.then(
-                        if (isGlassActive) {
-                            Modifier.border(
-                                width = (0.8f * specularIntensity).coerceAtLeast(0.5f).dp,
-                                brush = Brush.verticalGradient(
-                                    listOf(
-                                        Color.Transparent,
-                                        Color.White.copy(alpha = if (isDark) 0.18f * specularIntensity else 0.40f * specularIntensity)
-                                    )
-                                ),
-                                shape = RectangleShape
+            // Zero-lag luminous radial ambient mesh & scrolling content (TopBar stays 100% sharp)
+            Box(
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (isGlassActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .ambientLiquidGlassBackdrop(
+                                isDark = isDark,
+                                isGlassActive = true,
+                                tintColor = resolvedTintColor ?: Color(0xFF007AFF)
                             )
-                        } else Modifier
                     )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .waterRippleEffect(
+                            state = rootRippleState,
+                            rippleColor = resolvedTintColor ?: Color(0xFF38BDF8)
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        AnimatedContent(
+                            targetState = currentScreen,
+                            label = "screen_transition",
+                            transitionSpec = {
+                                val isEnteringDetail = targetState is AppScreen.CustomerDetail
+                                val duration = if (isPcModeActive) 130 else 190
+                                val iosEase = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                                if (isEnteringDetail) {
+                                    (slideInHorizontally(
+                                        initialOffsetX = { (it * 0.28f).toInt() },
+                                        animationSpec = tween(duration, easing = iosEase)
+                                    ) + fadeIn(animationSpec = tween(140, easing = LinearEasing))) togetherWith
+                                    (slideOutHorizontally(
+                                        targetOffsetX = { (-it * 0.10f).toInt() },
+                                        animationSpec = tween(duration, easing = iosEase)
+                                    ) + fadeOut(animationSpec = tween(120, easing = LinearEasing)))
+                                } else {
+                                    (slideInHorizontally(
+                                        initialOffsetX = { (-it * 0.10f).toInt() },
+                                        animationSpec = tween(duration, easing = iosEase)
+                                    ) + fadeIn(animationSpec = tween(140, easing = LinearEasing))) togetherWith
+                                    (slideOutHorizontally(
+                                        targetOffsetX = { (it * 0.28f).toInt() },
+                                        animationSpec = tween(duration, easing = iosEase)
+                                    ) + fadeOut(animationSpec = tween(120, easing = LinearEasing)))
+                                }
+                            }
+                        ) { screen ->
+                            when (screen) {
+                                is AppScreen.Dashboard -> {
+                                    DashboardContent(
+                                        viewModel = viewModel,
+                                        lazyListState = dashboardListState,
+                                        topContentPadding = topBarHeightDp,
+                                        onSelectCustomer = { customerId ->
+                                            viewModel.selectCustomer(customerId)
+                                            currentScreen = AppScreen.CustomerDetail(customerId)
+                                        },
+                                        onQuickAddTransaction = { customer, isCredit ->
+                                            quickAddTxCustomer = customer
+                                            quickAddIsCredit = isCredit
+                                        },
+                                        onAddCustomerClick = {
+                                            showAddCustomerDialog = true
+                                        },
+                                        onOpenUpdateDialog = {
+                                            showAppUpdateDialog = true
+                                        },
+                                        onOpenSummaryDialog = {
+                                            showTotalSummaryDialog = true
+                                        }
+                                    )
+                                }
+
+                                is AppScreen.CustomerDetail -> {
+                                    BackHandler {
+                                        currentScreen = AppScreen.Dashboard
+                                        viewModel.selectCustomer(null)
+                                    }
+                                    CustomerDetailContent(
+                                        customerId = screen.customerId,
+                                        viewModel = viewModel,
+                                        onBack = {
+                                            currentScreen = AppScreen.Dashboard
+                                            viewModel.selectCustomer(null)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (currentScreen is AppScreen.Dashboard) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        ) {
+                            DashboardBottomBar(
+                                viewModel = viewModel,
+                                isBackupActive = showBackupDialog,
+                                backdropState = null,
+                                blurRadiusDp = 0f,
+                                onAddCustomerClick = { showAddCustomerDialog = true },
+                                onBackupClick = { showBackupDialog = true }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // TopBar with shop name & settings box stays 100% sharp and NEVER blurred
+            if (currentScreen is AppScreen.Dashboard) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onGloballyPositioned { topBarHeightPx = it.size.height }
+                ) {
+                    DashboardTopBar(
+                        viewModel = viewModel,
+                        isDark = isDark,
+                        backdropState = null,
+                        blurRadiusDp = 0f,
+                        onOpenSummaryDialog = { showTotalSummaryDialog = true },
+                        onOpenAiInsights = { showAiInsightsDialog = true },
+                        onOpenSettings = { showSettingsDialog = true },
+                        onOpenBackdropCatalog = { showBackdropCatalogDialog = true },
+                        onOpenUpdateDialog = { showAppUpdateDialog = true }
+                    )
+                }
+            }
+        }
+
+        // Dialogs (collected lazily only when visible)
+        if (showAddCustomerDialog) {
+            AddCustomerDialog(
+                onDismiss = { showAddCustomerDialog = false },
+                onAdd = { name, phone ->
+                    viewModel.addCustomer(name, phone) { newId ->
+                        showAddCustomerDialog = false
+                        viewModel.selectCustomer(newId)
+                        currentScreen = AppScreen.CustomerDetail(newId)
+                    }
+                }
+            )
+        }
+
+        if (showSettingsDialog) {
+            SettingsDialog(
+                viewModel = viewModel,
+                onDismiss = { showSettingsDialog = false },
+                onOpenUpdateDialog = {
+                    showSettingsDialog = false
+                    showAppUpdateDialog = true
+                },
+                onOpenBackdropCatalog = {
+                    showSettingsDialog = false
+                    showBackdropCatalogDialog = true
+                }
+            )
+        }
+
+        if (showAppUpdateDialog) {
+            AppUpdateDialog(
+                viewModel = viewModel,
+                onDismiss = { showAppUpdateDialog = false }
+            )
+        }
+
+        if (showBackupDialog) {
+            BackupRestoreDialog(
+                viewModel = viewModel,
+                onDismiss = { showBackupDialog = false }
+            )
+        }
+
+        if (showAiInsightsDialog) {
+            AiInsightsDialog(
+                viewModel = viewModel,
+                onDismiss = { showAiInsightsDialog = false }
+            )
+        }
+
+        if (showTotalSummaryDialog) {
+            val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
+            val customerCount = viewModel.customerUiModels.collectAsStateWithLifecycle().value.size
+            val shopName by viewModel.shopName.collectAsStateWithLifecycle()
+            TotalKhataSummaryDialog(
+                khataSummary = khataSummary,
+                customerCount = customerCount,
+                shopName = shopName,
+                onFilterSelected = { filter ->
+                    viewModel.updateFilter(filter)
+                    showTotalSummaryDialog = false
+                },
+                onDismiss = { showTotalSummaryDialog = false }
+            )
+        }
+
+        if (showBackdropCatalogDialog) {
+            KishuBackdropCatalogScreen(
+                viewModel = viewModel,
+                onDismiss = { showBackdropCatalogDialog = false }
+            )
+        }
+
+        if (quickAddTxCustomer != null) {
+            val targetCustomer = quickAddTxCustomer!!
+            val targetDueBalance = remember(targetCustomer.id) {
+                viewModel.customerUiModels.value.find { it.customer.id == targetCustomer.id }?.netBalance ?: 0.0
+            }
+            AddTransactionDialog(
+                isCredit = quickAddIsCredit,
+                customerName = targetCustomer.name,
+                currentDueBalance = targetDueBalance,
+                onDismiss = { quickAddTxCustomer = null },
+                onSave = { amount, remarks ->
+                    viewModel.addTransaction(
+                        customerId = targetCustomer.id,
+                        amount = amount,
+                        remarks = remarks,
+                        isCredit = quickAddIsCredit
+                    )
+                    quickAddTxCustomer = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopBarLedgerTitle(
+    viewModel: KhataViewModel,
+    isDark: Boolean,
+    onOpenSummaryDialog: () -> Unit
+) {
+    val shopName by viewModel.shopName.collectAsStateWithLifecycle()
+    val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
+    val netBal = khataSummary.totalDue - khataSummary.totalAdvance
+    val isNetPositive = netBal >= 0
+    val balanceColor = if (isNetPositive) DueAccentGreen else AdvanceAccentRed
+
+    val titleInteraction = remember { MutableInteractionSource() }
+    val isTitlePressed by titleInteraction.collectIsPressedAsState()
+    val titleScale by animateFloatAsState(
+        targetValue = if (isTitlePressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 540f),
+        label = "topBarTitleScale"
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = titleScale
+                scaleY = titleScale
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                interactionSource = titleInteraction,
+                indication = null,
+                onClick = onOpenSummaryDialog
+            )
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .testTag("top_bar_shop_name_total_btn")
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .liquidGlassCached(
+                    isDark = isDark,
+                    shape = RoundedCornerShape(14.dp),
+                    surfaceColor = DueAccentGreen.copy(alpha = if (isDark) 0.20f else 0.14f),
+                    highlightStart = Color.White.copy(alpha = if (isDark) 0.55f else 0.90f),
+                    borderWidth = 1.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.AccountBalanceWallet,
+                contentDescription = "Wallet",
+                tint = DueAccentGreen,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = shopName.ifBlank { "OkKhata" },
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.5.sp,
+                    letterSpacing = (-0.3).sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .background(
+                            balanceColor.copy(alpha = if (isDark) 0.18f else 0.12f),
+                            RoundedCornerShape(7.dp)
+                        )
+                        .border(
+                            0.7.dp,
+                            balanceColor.copy(alpha = 0.42f),
+                            RoundedCornerShape(7.dp)
+                        )
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                ) {
+                    Text(
+                        text = if (isNetPositive) "● बाकी" else "● एडवांस",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = balanceColor
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "कुल हिसाब",
+                    fontSize = 11.5.sp,
+                    color = okTextMuted,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "₹${formatAmount(kotlin.math.abs(netBal))}",
+                    fontSize = 13.5.sp,
+                    color = balanceColor,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = TabularAmountStyle
+                )
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "View Ledger Summary",
+                    tint = balanceColor.copy(alpha = 0.85f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DashboardTopBar(
+    viewModel: KhataViewModel,
+    isDark: Boolean,
+    backdropState: GlassBackdropState? = null,
+    blurRadiusDp: Float = 20f,
+    onOpenSummaryDialog: () -> Unit,
+    onOpenAiInsights: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenBackdropCatalog: () -> Unit,
+    onOpenUpdateDialog: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
+    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
+    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
+    val updateInfo by viewModel.currentUpdateInfo.collectAsStateWithLifecycle()
+    var isTopToolsExpanded by remember { mutableStateOf(false) }
+
+    val topBarRimBrush = remember(isDark, specularIntensity) {
+        Brush.verticalGradient(
+            listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = if (isDark) 0.20f * specularIntensity else 0.45f * specularIntensity)
+            )
+        )
+    }
+
+    val activePreset = GLASS_TINT_PRESETS[glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)]
+    val topBarTintColor = when {
+        customColorEnabled -> Color(customColorArgb)
+        glassTintIndex > 0 -> activePreset.color
+        else -> null
+    }
+    val containerColor = if (isGlassActive) {
+        if (isDark) {
+            if (topBarTintColor == null) Color(0xFF0E1623)
+            else Color(
+                red = (0x0E / 255f) * 0.78f + topBarTintColor.red * 0.22f,
+                green = (0x16 / 255f) * 0.78f + topBarTintColor.green * 0.22f,
+                blue = (0x23 / 255f) * 0.78f + topBarTintColor.blue * 0.22f
+            )
+        } else {
+            if (topBarTintColor == null) Color(0xFFF8FAFC)
+            else Color(
+                red = (0xF8 / 255f) * 0.86f + topBarTintColor.red * 0.14f,
+                green = (0xFA / 255f) * 0.86f + topBarTintColor.green * 0.14f,
+                blue = (0xFC / 255f) * 0.86f + topBarTintColor.blue * 0.14f
+            )
+        }
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
+    val headerAnimProgress by animateFloatAsState(
+        targetValue = if (isTopToolsExpanded) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "qsHeaderAnim"
+    )
+
+    TopAppBar(
+        title = {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    val scale = 1f - 0.04f * headerAnimProgress
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = 2.dp.toPx() * headerAnimProgress
+                }
+            ) {
+                TopBarLedgerTitle(
+                    viewModel = viewModel,
+                    isDark = isDark,
+                    onOpenSummaryDialog = onOpenSummaryDialog
                 )
             }
         },
-        bottomBar = {
-            if (currentScreen is AppScreen.Dashboard) {
-                MagiskLiquidGlassBottomBar(
-                    selectedFilter = selectedFilter,
-                    khataSummary = khataSummary,
-                    isGlassActive = isGlassActive || isSmooth2Active || screenCraftLiquidGlassActive,
-                    isKitsuneMaskActive = showKitsuneMaskDialog,
-                    lazyListState = dashboardListState,
-                    customerUiModels = customerUiModels,
-                    mass4xEnabled = mass4xEngineActive,
-                    screenCraftScrollBarEnabled = screenCraftBottomScrollBarActive,
-                    tintIndex = glassTintIndex,
-                    specularIntensity = specularIntensity,
-                    onFilterSelected = { filter ->
-                        viewModel.updateFilter(filter)
-                    },
-                    onAddCustomerClick = {
-                        showAddCustomerDialog = true
-                    },
-                    onKitsuneMaskClick = {
-                        if (!isKitsuneTheme) {
-                            viewModel.setKitsuneTheme(true)
-                            Toast.makeText(context, "🪟 Kishu Backdrop Catalog Opened!", Toast.LENGTH_SHORT).show()
+        actions = {
+            val toolsRotationAngle by animateFloatAsState(
+                targetValue = if (isTopToolsExpanded) 90f else 0f,
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+                label = "toolsRotation"
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = isTopToolsExpanded,
+                    enter = fadeIn(animationSpec = tween(180)) +
+                        slideInVertically(
+                            initialOffsetY = { -it / 2 },
+                            animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMedium)
+                        ) +
+                        expandHorizontally(
+                            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                            expandFrom = Alignment.End
+                        ),
+                    exit = fadeOut(animationSpec = tween(130)) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 2 },
+                            animationSpec = tween(140)
+                        ) +
+                        shrinkHorizontally(
+                            animationSpec = tween(140),
+                            shrinkTowards = Alignment.End
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .then(
+                                if (isGlassActive) {
+                                    Modifier.liquidGlass(
+                                        shape = RoundedCornerShape(20.dp),
+                                        surfaceColor = if (isDark) Color(0xCC16202A) else Color(0xE6FFFFFF),
+                                        highlightStart = Color.White.copy(alpha = if (isDark) 0.46f else 0.92f),
+                                        borderWidth = 1.dp,
+                                        specularIntensity = specularIntensity,
+                                        chromaticGlow = chromaticGlowEnabled,
+                                        tintColor = topBarTintColor
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                }
+                            )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    isTopToolsExpanded = false
+                                    viewModel.loadGoogleCloudAiInsights()
+                                    onOpenAiInsights()
+                                },
+                                modifier = Modifier.size(34.dp).testTag("ai_insights_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "AI Business Insights",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    isTopToolsExpanded = false
+                                    val next = !isGlassActive
+                                    viewModel.setOriginalLiquidGlass(next)
+                                },
+                                modifier = Modifier.size(34.dp).testTag("quick_smoothness_toggle_topbar")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WaterDrop,
+                                    contentDescription = "Original Liquid Glass",
+                                    tint = if (isGlassActive) Color(0xFF38BDF8) else okTextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    isTopToolsExpanded = false
+                                    onOpenBackdropCatalog()
+                                },
+                                modifier = Modifier.size(34.dp).testTag("backdrop_catalog_topbar_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Layers,
+                                    contentDescription = "Backdrop Catalog",
+                                    tint = Color(0xFF007AFF),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            if (updateInfo?.isUpdateAvailable == true) {
+                                IconButton(
+                                    onClick = {
+                                        isTopToolsExpanded = false
+                                        onOpenUpdateDialog()
+                                    },
+                                    modifier = Modifier.size(34.dp).testTag("app_update_topbar_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.SystemUpdate,
+                                            contentDescription = "Online Update",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .background(Color(0xFFE53935), CircleShape)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        showKitsuneMaskDialog = true
-                    }
-                )
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
-        ) {
-            AnimatedContent(
-                targetState = currentScreen,
-                label = "screen_transition",
-                transitionSpec = {
-                    val isEnteringDetail = targetState is AppScreen.CustomerDetail
-                    if (isGooglePhotosAnimation || isAndroid17Animation) {
-                        // Google Photos Signature Motion: Fluid Spring Physics with Responsive Scale & Shared Transform
-                        val springFloat = spring<Float>(dampingRatio = 0.78f, stiffness = 320f)
-                        val springIntOffset = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.78f, stiffness = 320f)
-                        (slideInHorizontally(
-                            initialOffsetX = { if (isEnteringDetail) (it * 0.18f).toInt() else (-it * 0.18f).toInt() },
-                            animationSpec = springIntOffset
-                        ) + scaleIn(initialScale = 0.90f, animationSpec = springFloat) + fadeIn(animationSpec = springFloat)) togetherWith
-                        (slideOutHorizontally(
-                            targetOffsetX = { if (isEnteringDetail) (-it * 0.18f).toInt() else (it * 0.18f).toInt() },
-                            animationSpec = springIntOffset
-                        ) + scaleOut(targetScale = 0.94f, animationSpec = springFloat) + fadeOut(animationSpec = springFloat))
-                    } else {
-                        val duration = 220
-                        val googleEasing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
-                        (slideInHorizontally(
-                            initialOffsetX = { if (isEnteringDetail) (it * 0.25f).toInt() else (-it * 0.25f).toInt() },
-                            animationSpec = tween(duration, easing = googleEasing)
-                        ) + fadeIn(animationSpec = tween(duration, easing = LinearEasing))) togetherWith
-                        (slideOutHorizontally(
-                            targetOffsetX = { if (isEnteringDetail) (-it * 0.25f).toInt() else (it * 0.25f).toInt() },
-                            animationSpec = tween(duration, easing = googleEasing)
-                        ) + fadeOut(animationSpec = tween(duration, easing = LinearEasing)))
                     }
                 }
-            ) { screen ->
-                when (screen) {
-                    is AppScreen.Dashboard -> {
-                        DashboardContent(
-                            viewModel = viewModel,
-                            khataSummary = khataSummary,
-                            customerUiModels = customerUiModels,
-                            selectedFilter = selectedFilter,
-                            searchQuery = searchQuery,
-                            isSortedByAmount = isSortedByAmount,
-                            isGlassActive = isGlassActive || isSmooth2Active,
-                            isSmooth2Active = isSmooth2Active,
-                            glassBlurIntensity = glassBlurIntensity,
-                            lazyListState = dashboardListState,
-                            onSelectCustomer = { customerId ->
-                                viewModel.selectCustomer(customerId)
-                                currentScreen = AppScreen.CustomerDetail(customerId)
-                            },
-                            onQuickAddTransaction = { customer, isCredit ->
-                                quickAddTxCustomer = customer
-                                quickAddIsCredit = isCredit
-                            },
-                            onAddCustomerClick = {
-                                showAddCustomerDialog = true
-                            },
-                            onOpenUpdateDialog = {
-                                showAppUpdateDialog = true
-                            },
-                            onOpenSummaryDialog = {
-                                showTotalSummaryDialog = true
+
+                // 🖥️ FF-Style 1-Tap PC Power Performance Button (High-Preference Full Smooth Boost)
+                val pcAccent = Color(0xFF00E676)
+                val pcCyanGlow = Color(0xFF00B0FF)
+                val pcInteraction = remember { MutableInteractionSource() }
+                val isPcPressed by pcInteraction.collectIsPressedAsState()
+                val pcScale by animateFloatAsState(
+                    targetValue = if (isPcPressed) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.52f, stiffness = 540f),
+                    label = "pcBtnScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .graphicsLayer {
+                            scaleX = pcScale
+                            scaleY = pcScale
+                        }
+                        .then(
+                            if (isGlassActive) {
+                                Modifier.liquidGlass(
+                                    shape = CircleShape,
+                                    surfaceColor = if (isPcModeActive) {
+                                        pcAccent.copy(alpha = if (isDark) 0.32f else 0.24f)
+                                    } else if (isDark) {
+                                        Color(0x9916202A)
+                                    } else {
+                                        Color(0xCCFFFFFF)
+                                    },
+                                    highlightStart = if (isPcModeActive) pcAccent else Color.White.copy(alpha = if (isDark) 0.38f else 0.88f),
+                                    highlightEnd = if (isPcModeActive) pcCyanGlow.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
+                                    borderWidth = if (isPcModeActive) 1.5.dp else 1.dp,
+                                    specularIntensity = if (isPcModeActive) 1.0f else specularIntensity,
+                                    chromaticGlow = chromaticGlowEnabled || isPcModeActive,
+                                    tintColor = if (isPcModeActive) pcAccent else topBarTintColor
+                                )
+                            } else {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isPcModeActive) pcAccent.copy(alpha = 0.24f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                    .border(
+                                        width = if (isPcModeActive) 1.4.dp else 0.dp,
+                                        color = if (isPcModeActive) pcAccent else Color.Transparent,
+                                        shape = CircleShape
+                                    )
                             }
                         )
-                    }
-
-                    is AppScreen.CustomerDetail -> {
-                        BackHandler {
-                            currentScreen = AppScreen.Dashboard
-                            viewModel.selectCustomer(null)
+                        .clickable(
+                            interactionSource = pcInteraction,
+                            indication = null
+                        ) {
+                            val next = !isPcModeActive
+                            try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                            viewModel.setPcModeActive(next)
+                            Toast.makeText(
+                                context,
+                                if (next) "🚀 PC Power Mode ON • 120Hz+ Full Smooth High-Pref!" else "PC Power Mode OFF",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
-                        CustomerDetailContent(
-                            viewModel = viewModel,
-                            onBack = {
-                                currentScreen = AppScreen.Dashboard
-                                viewModel.selectCustomer(null)
-                            }
+                        .padding(horizontal = if (isPcModeActive) 10.dp else 9.dp)
+                        .testTag("ff_pc_mode_topbar_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isPcModeActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(pcAccent, CircleShape)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.DesktopWindows,
+                            contentDescription = "FF PC Power Boost",
+                            tint = if (isPcModeActive) (if (isDark) pcAccent else Color(0xFF008943)) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isPcModeActive) "PC+" else "PC",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isPcModeActive) (if (isDark) pcAccent else Color(0xFF008943)) else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
-            }
-        }
-    }
-    }
 
-    // Dialogs
-    if (showAddCustomerDialog) {
-        AddCustomerDialog(
-            onDismiss = { showAddCustomerDialog = false },
-            onAdd = { name, phone ->
-                viewModel.addCustomer(name, phone) { newId ->
-                    showAddCustomerDialog = false
-                    viewModel.selectCustomer(newId)
-                    currentScreen = AppScreen.CustomerDetail(newId)
+                Spacer(modifier = Modifier.width(5.dp))
+
+                val toolsInteraction = remember { MutableInteractionSource() }
+                val isToolsPressed by toolsInteraction.collectIsPressedAsState()
+                val toolsBtnScale by animateFloatAsState(
+                    targetValue = if (isToolsPressed) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+                    label = "toolsBtnScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .graphicsLayer {
+                            scaleX = toolsBtnScale
+                            scaleY = toolsBtnScale
+                        }
+                        .then(
+                            if (isGlassActive) {
+                                Modifier.liquidGlass(
+                                    shape = CircleShape,
+                                    surfaceColor = if (isTopToolsExpanded) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    } else if (isDark) {
+                                        Color(0x9916202A)
+                                    } else {
+                                        Color(0xCCFFFFFF)
+                                    },
+                                    highlightStart = Color.White.copy(alpha = if (isDark) 0.38f else 0.88f),
+                                    borderWidth = 1.dp,
+                                    specularIntensity = specularIntensity,
+                                    chromaticGlow = chromaticGlowEnabled,
+                                    tintColor = topBarTintColor
+                                )
+                            } else {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                            }
+                        )
+                        .clickable(
+                            interactionSource = toolsInteraction,
+                            indication = null
+                        ) {
+                            try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                            isTopToolsExpanded = !isTopToolsExpanded
+                        }
+                        .testTag("top_tools_expand_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isTopToolsExpanded) Icons.Default.Close else Icons.Default.Widgets,
+                            contentDescription = "Quick Tools Hub",
+                            tint = if (isTopToolsExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = toolsRotationAngle }
+                        )
+                        if (!isTopToolsExpanded && updateInfo?.isUpdateAvailable == true) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = (-4).dp, y = 4.dp)
+                                    .background(Color(0xFFE53935), CircleShape)
+                                    .border(1.2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                val settingsInteraction = remember { MutableInteractionSource() }
+                val isSettingsPressed by settingsInteraction.collectIsPressedAsState()
+                val settingsBtnScale by animateFloatAsState(
+                    targetValue = if (isSettingsPressed) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+                    label = "settingsBtnScale"
+                )
+                val settingsGearRotation by animateFloatAsState(
+                    targetValue = if (isSettingsPressed) 42f else 0f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                    label = "settingsGearRotation"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .graphicsLayer {
+                            scaleX = settingsBtnScale
+                            scaleY = settingsBtnScale
+                        }
+                        .then(
+                            if (isGlassActive) {
+                                Modifier.liquidGlass(
+                                    shape = CircleShape,
+                                    surfaceColor = if (isDark) Color(0x9916202A) else Color(0xCCFFFFFF),
+                                    highlightStart = Color.White.copy(alpha = if (isDark) 0.38f else 0.88f),
+                                    borderWidth = 1.dp,
+                                    specularIntensity = specularIntensity,
+                                    chromaticGlow = chromaticGlowEnabled,
+                                    tintColor = topBarTintColor
+                                )
+                            } else {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                            }
+                        )
+                        .clickable(
+                            interactionSource = settingsInteraction,
+                            indication = null
+                        ) {
+                            try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                            isTopToolsExpanded = false
+                            onOpenSettings()
+                        }
+                        .testTag("settings_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer { rotationZ = settingsGearRotation }
+                    )
                 }
             }
-        )
-    }
-
-    if (showSettingsDialog) {
-        SettingsDialog(
-            viewModel = viewModel,
-            onDismiss = { showSettingsDialog = false },
-            onOpenUpdateDialog = {
-                showSettingsDialog = false
-                showAppUpdateDialog = true
-            }
-        )
-    }
-
-    if (showAppUpdateDialog) {
-        AppUpdateDialog(
-            viewModel = viewModel,
-            onDismiss = { showAppUpdateDialog = false }
-        )
-    }
-
-    if (showBackupDialog) {
-        BackupRestoreDialog(
-            viewModel = viewModel,
-            onDismiss = { showBackupDialog = false }
-        )
-    }
-
-    if (showAiInsightsDialog) {
-        AiInsightsDialog(
-            viewModel = viewModel,
-            onDismiss = { showAiInsightsDialog = false }
-        )
-    }
-
-    if (showKitsuneMaskDialog) {
-        KishuBackdropCatalogScreen(
-            viewModel = viewModel,
-            onDismiss = { showKitsuneMaskDialog = false }
-        )
-    }
-
-    if (showTotalSummaryDialog) {
-        TotalKhataSummaryDialog(
-            khataSummary = khataSummary,
-            customerCount = customerUiModels.size,
-            shopName = shopName,
-            onFilterSelected = { filter ->
-                viewModel.updateFilter(filter)
-                showTotalSummaryDialog = false
-            },
-            onDismiss = { showTotalSummaryDialog = false }
-        )
-    }
-
-    if (showBackdropCatalogDialog) {
-        KishuBackdropCatalogScreen(
-            viewModel = viewModel,
-            onDismiss = { showBackdropCatalogDialog = false }
-        )
-    }
-
-    if (quickAddTxCustomer != null) {
-        AddTransactionDialog(
-            isCredit = quickAddIsCredit,
-            customerName = quickAddTxCustomer?.name,
-            onDismiss = { quickAddTxCustomer = null },
-            onSave = { amount, remarks ->
-                viewModel.addTransaction(
-                    customerId = quickAddTxCustomer!!.id,
-                    amount = amount,
-                    remarks = remarks,
-                    isCredit = quickAddIsCredit
+        },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = containerColor),
+        modifier = Modifier.then(
+            if (isGlassActive) {
+                Modifier.border(
+                    width = (0.8f * specularIntensity).coerceAtLeast(0.5f).dp,
+                    brush = topBarRimBrush,
+                    shape = RectangleShape
                 )
-                quickAddTxCustomer = null
-            }
+            } else Modifier
         )
-    }
-    }
+    )
+}
+
+@Composable
+private fun DashboardBottomBar(
+    viewModel: KhataViewModel,
+    isBackupActive: Boolean,
+    backdropState: GlassBackdropState? = null,
+    blurRadiusDp: Float = 20f,
+    onAddCustomerClick: () -> Unit,
+    onBackupClick: () -> Unit
+) {
+    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
+    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
+    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
+
+    MagiskLiquidGlassBottomBar(
+        selectedFilter = selectedFilter,
+        khataSummary = khataSummary,
+        isGlassActive = isGlassActive,
+        isBackupActive = isBackupActive,
+        tintIndex = glassTintIndex,
+        customTintOverride = if (customColorEnabled) Color(customColorArgb) else null,
+        specularIntensity = specularIntensity,
+        chromaticGlowEnabled = chromaticGlowEnabled,
+        backdropState = backdropState,
+        blurRadiusDp = blurRadiusDp,
+        onFilterSelected = viewModel::updateFilter,
+        onAddCustomerClick = onAddCustomerClick,
+        onBackupClick = onBackupClick
+    )
 }
 
 @Composable
 fun AppLockScreen(viewModel: KhataViewModel) {
     val securityPin by viewModel.securityPin.collectAsStateWithLifecycle()
     val shopName by viewModel.shopName.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
+    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
+    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
     var enteredPin by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
+    val rippleState = rememberWaterRippleState()
+    val lockBackdropState = rememberGlassBackdropState()
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val shakeOffset = remember { Animatable(0f) }
+
+    val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
+    val lockTintColor = when {
+        customColorEnabled -> Color(customColorArgb)
+        safeTint > 0 -> GLASS_TINT_PRESETS[safeTint].color
+        else -> Color(0xFF38BDF8)
+    }
+
+    LaunchedEffect(isError) {
+        if (isError) {
+            listOf(-18f, 18f, -12f, 12f, -6f, 6f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 36))
+            }
+        }
+    }
+
+    val bouncerScrimBrush = remember(lockTintColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF070C18),
+                Color(
+                    red = 0.05f + lockTintColor.red * 0.08f,
+                    green = 0.08f + lockTintColor.green * 0.08f,
+                    blue = 0.15f + lockTintColor.blue * 0.08f
+                ),
+                Color(0xFF060B15)
+            )
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(bouncerScrimBrush)
     ) {
+        // Ambient glowing glass orbs (zero-lag radial gradients without full-screen GPU blur)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .ambientLiquidGlassBackdrop(
+                    isDark = true,
+                    isGlassActive = isGlassActive,
+                    tintColor = lockTintColor
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .waterRippleEffect(
+                    state = rippleState,
+                    rippleColor = if (isError) AdvanceAccentRed else lockTintColor
+                )
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .padding(horizontal = 28.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(top = 40.dp)
+                modifier = Modifier.padding(top = 36.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = OkGreenPrimary.copy(alpha = 0.2f),
-                    modifier = Modifier.size(72.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Lock",
-                            tint = OkGreenPrimary,
-                            modifier = Modifier.size(36.dp)
+                // Glass Fingerprint / Lock Halo (Zero-lag frosted sheen + Water Ripple)
+                Box(
+                    modifier = Modifier
+                        .size(84.dp)
+                        .liquidGlassCached(
+                            isDark = true,
+                            shape = CircleShape,
+                            surfaceColor = if (isError) AdvanceAccentRed.copy(alpha = 0.24f) else lockTintColor.copy(alpha = 0.22f),
+                            highlightStart = Color.White.copy(alpha = 0.78f),
+                            borderWidth = 1.4.dp,
+                            specularIntensity = specularIntensity,
+                            tintColor = if (isError) AdvanceAccentRed else lockTintColor
                         )
-                    }
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                rippleState.trigger(offset)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = "Biometric Security Halo",
+                        tint = if (isError) AdvanceAccentRed else lockTintColor,
+                        modifier = Modifier.size(42.dp)
+                    )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
@@ -785,36 +1174,54 @@ fun AppLockScreen(viewModel: KhataViewModel) {
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "🔒 Security PIN Protected (सुरक्षा पासकोड)",
+                    text = if (isError) "गलत पासकोड — फिर से कोशिश करें" else "🔒 Security PIN Protected (सुरक्षा पासकोड)",
                     fontSize = 13.sp,
-                    color = OkGreenPrimary,
+                    color = if (isError) AdvanceAccentRed else lockTintColor.copy(alpha = 0.88f),
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            // PIN Dots
+            // Animated Glass PIN Dots with spring scale + shake on error
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer { translationX = shakeOffset.value }
             ) {
                 for (i in 1..4) {
                     val filled = enteredPin.length >= i
+                    val dotScale by animateFloatAsState(
+                        targetValue = if (filled) 1.22f else 1f,
+                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 480f),
+                        label = "lockDotScale_$i"
+                    )
+                    val dotColor by animateColorAsState(
+                        targetValue = when {
+                            isError -> AdvanceAccentRed
+                            filled -> lockTintColor
+                            else -> Color.White.copy(alpha = 0.14f)
+                        },
+                        animationSpec = tween(durationMillis = 140),
+                        label = "lockDotColor_$i"
+                    )
                     Box(
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = dotScale
+                                scaleY = dotScale
+                            }
                             .clip(CircleShape)
-                            .background(
-                                if (filled) {
-                                    if (isError) OkOrangeRed else OkGreenPrimary
-                                } else {
-                                    Color.White.copy(alpha = 0.2f)
-                                }
+                            .background(dotColor)
+                            .border(
+                                width = 1.dp,
+                                color = Color.White.copy(alpha = if (filled) 0.90f else 0.28f),
+                                shape = CircleShape
                             )
                     )
                 }
             }
 
-            // Keypad
+            // Glass Layer 1.3.0 Keypad (Live GPU Frosted Blur + 32x Smooth Spring Key Press)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -832,24 +1239,74 @@ fun AppLockScreen(viewModel: KhataViewModel) {
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         row.forEach { char ->
+                            val isClearKey = char == "C"
+                            val isBackspaceKey = char == "⌫"
+                            val keySurfaceColor = when {
+                                isClearKey -> Color(0x4DF43F5E)
+                                isBackspaceKey -> Color(0x4D0EA5E9)
+                                else -> Color(0x28FFFFFF)
+                            }
+                            val keyHighlight = when {
+                                isClearKey -> Color(0xFFFDA4AF)
+                                isBackspaceKey -> Color(0xFF7DD3FC)
+                                else -> Color.White.copy(alpha = 0.68f)
+                            }
+                            val keyTextColor = when {
+                                isClearKey -> Color(0xFFFECDD3)
+                                isBackspaceKey -> Color(0xFFBAE6FD)
+                                else -> Color.White
+                            }
+                            val keyInteraction = remember { MutableInteractionSource() }
+                            val isKeyPressed by keyInteraction.collectIsPressedAsState()
+                            val keyScale by animateFloatAsState(
+                                targetValue = if (isKeyPressed) 0.89f else 1f,
+                                animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
+                                label = "pinKeyScale_$char"
+                            )
+
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.1f))
-                                    .clickable {
+                                    .size(68.dp)
+                                    .graphicsLayer {
+                                        scaleX = keyScale
+                                        scaleY = keyScale
+                                    }
+                                    .liquidGlassCached(
+                                        isDark = true,
+                                        shape = CircleShape,
+                                        surfaceColor = keySurfaceColor,
+                                        highlightStart = keyHighlight,
+                                        borderWidth = 1.15.dp,
+                                        specularIntensity = specularIntensity,
+                                        tintColor = if (!isClearKey && !isBackspaceKey) lockTintColor else null
+                                    )
+                                    .clickable(
+                                        interactionSource = keyInteraction,
+                                        indication = null
+                                    ) {
+                                        try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                        rippleState.trigger(Offset.Unspecified)
                                         when (char) {
-                                            "C" -> enteredPin = ""
-                                            "⌫" -> if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                            "C" -> {
+                                                enteredPin = ""
+                                                isError = false
+                                            }
+                                            "⌫" -> {
+                                                if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                                isError = false
+                                            }
                                             else -> {
                                                 if (enteredPin.length < 4) {
+                                                    isError = false
                                                     enteredPin += char
                                                     if (enteredPin.length == 4) {
                                                         if (enteredPin == securityPin) {
                                                             viewModel.unlockApp()
                                                         } else {
-                                                            isError = true
-                                                            enteredPin = ""
+                                                            scope.launch {
+                                                                isError = true
+                                                                enteredPin = ""
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -860,9 +1317,9 @@ fun AppLockScreen(viewModel: KhataViewModel) {
                             ) {
                                 Text(
                                     text = char,
-                                    fontSize = 20.sp,
+                                    fontSize = 21.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = keyTextColor
                                 )
                             }
                         }
@@ -870,7 +1327,8 @@ fun AppLockScreen(viewModel: KhataViewModel) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         }
     }
 }
@@ -973,32 +1431,244 @@ fun IosLiquidGlassBox(
     ) {
         Box(
             modifier = Modifier
-                .clip(shape)
-                .graphicsLayer { clip = true }
+                .graphicsLayer {
+                    this.shape = shape
+                    this.clip = true
+                }
+                .drawWithCache {
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val stroke = Stroke(width = borderWidth.toPx())
+                    val gleamHeight = 1.dp.toPx()
+                    onDrawBehind {
+                        drawOutline(outline = outline, brush = glassBgBrush)
+                        drawOutline(outline = outline, brush = glassBorderBrush, style = stroke)
+                        drawRect(
+                            brush = specularHighlightBrush,
+                            topLeft = Offset.Zero,
+                            size = androidx.compose.ui.geometry.Size(size.width, gleamHeight)
+                        )
+                    }
+                },
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun StickyCustomerSearchHeader(
+    viewModel: KhataViewModel,
+    lazyListState: androidx.compose.foundation.lazy.LazyListState,
+    isDark: Boolean
+) {
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val isSortedByAmount by viewModel.isSortedByAmount.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
+    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
+    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
+    val isSearchPinned by remember(lazyListState) {
+        derivedStateOf { lazyListState.firstVisibleItemIndex > 0 }
+    }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val searchActive = isSearchFocused || searchQuery.isNotEmpty()
+    val view = LocalView.current
+
+    val pinnedBgAlpha by animateFloatAsState(
+        targetValue = if (isSearchPinned) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "searchPinnedBgAlpha"
+    )
+    val searchFocusScale by animateFloatAsState(
+        targetValue = if (isSearchFocused) 1.016f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+        label = "searchFocusScale"
+    )
+    val searchIconScale by animateFloatAsState(
+        targetValue = if (searchActive) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f),
+        label = "searchIconScale"
+    )
+    val sortRotation by animateFloatAsState(
+        targetValue = if (isSortedByAmount) 0f else 180f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 440f),
+        label = "searchSortRotation"
+    )
+    val sortInteraction = remember { MutableInteractionSource() }
+    val isSortPressed by sortInteraction.collectIsPressedAsState()
+    val sortPressScale by animateFloatAsState(
+        targetValue = if (isSortPressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+        label = "searchSortPressScale"
+    )
+
+    val telegramBlue = if (customColorEnabled) Color(customColorArgb) else Color(0xFF3390EC)
+    val pinnedBgColor = if (isDark) Color(0xE6090D16) else Color(0xEBF6F8FC)
+    val activeTint = when {
+        customColorEnabled -> Color(customColorArgb)
+        glassTintIndex > 0 -> GLASS_TINT_PRESETS[glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
+        else -> null
+    }
+    val borderHighlightColor by animateColorAsState(
+        targetValue = if (searchActive) telegramBlue.copy(alpha = if (isDark) 0.72f else 0.65f)
+        else Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
+        animationSpec = tween(durationMillis = 160),
+        label = "searchBorderHighlight"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .drawBehind {
+                if (pinnedBgAlpha > 0.01f) {
+                    val radius = 24.dp.toPx()
+                    drawRoundRect(
+                        color = pinnedBgColor.copy(alpha = pinnedBgColor.alpha * pinnedBgAlpha),
+                        cornerRadius = CornerRadius(radius, radius)
+                    )
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .graphicsLayer {
+                    scaleX = searchFocusScale
+                    scaleY = searchFocusScale
+                }
+                .then(
+                    if (isGlassActive) {
+                        Modifier.liquidGlass(
+                            shape = RoundedCornerShape(24.dp),
+                            surfaceColor = if (isDark) Color(0xC216202A) else Color(0xDCFFFFFF),
+                            highlightStart = borderHighlightColor,
+                            borderWidth = if (searchActive) 1.35.dp else 1.15.dp,
+                            specularIntensity = specularIntensity,
+                            chromaticGlow = chromaticGlowEnabled || searchActive,
+                            tintColor = if (searchActive) telegramBlue else activeTint
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (isDark) Color(0xFF141B27) else Color(0xFFFFFFFF))
+                            .border(
+                                width = if (searchActive) 1.3.dp else 1.dp,
+                                color = if (searchActive) telegramBlue else (if (isDark) Color(0xFF263244) else Color(0xFFE2E8F0)),
+                                shape = RoundedCornerShape(24.dp)
+                            )
+                    }
+                )
+                .testTag("magisk_liquid_search_bar")
         ) {
-            // Layer 1: Frosted Apache acrylic glass surface (Zero lag, zero hang)
-            Box(
+            Row(
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(glassBgBrush)
-            )
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = telegramBlue,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer {
+                            scaleX = searchIconScale
+                            scaleY = searchIconScale
+                        }
+                )
 
-            // Layer 2: Dual specular refraction border
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(borderWidth, glassBorderBrush, shape)
-            )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("search_customer_input"),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "ग्राहक खोजें (नाम या मोबाइल)...",
+                            fontSize = 13.5.sp,
+                            color = if (isDark) Color(0xFF7E8E9F) else Color(0xFF707579)
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = viewModel::updateSearchQuery,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(telegramBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isSearchFocused = it.isFocused }
+                    )
+                }
 
-            // Layer 3: Specular top light reflection line
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(specularHighlightBrush)
-            )
+                AnimatedVisibility(
+                    visible = searchQuery.isNotEmpty(),
+                    enter = fadeIn(tween(130)) + scaleIn(
+                        initialScale = 0.6f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f)
+                    ),
+                    exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.6f)
+                ) {
+                    IconButton(
+                        onClick = {
+                            try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                            viewModel.updateSearchQuery("")
+                        },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Clear",
+                            modifier = Modifier.size(16.dp),
+                            tint = okTextMuted
+                        )
+                    }
+                }
 
-            content()
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer {
+                            scaleX = sortPressScale
+                            scaleY = sortPressScale
+                        }
+                        .liquidGlass(
+                            shape = RoundedCornerShape(12.dp),
+                            surfaceColor = telegramBlue.copy(alpha = if (isDark) 0.24f else 0.16f),
+                            highlightStart = Color.White.copy(alpha = 0.45f),
+                            highlightEnd = telegramBlue.copy(alpha = 0.30f),
+                            borderWidth = 1.dp,
+                            elevation = 0.dp
+                        )
+                        .clickable(
+                            interactionSource = sortInteraction,
+                            indication = null
+                        ) {
+                            try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                            viewModel.isSortedByAmount.value = !isSortedByAmount
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isSortedByAmount) Icons.Default.SwapVert else Icons.Default.Schedule,
+                        contentDescription = "Sort",
+                        tint = telegramBlue,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer { rotationZ = sortRotation }
+                    )
+                }
+            }
         }
     }
 }
@@ -1007,246 +1677,403 @@ fun IosLiquidGlassBox(
 @Composable
 fun DashboardContent(
     viewModel: KhataViewModel,
-    khataSummary: KhataSummary,
-    customerUiModels: List<CustomerUiModel>,
-    selectedFilter: KhataFilter,
-    searchQuery: String,
-    isSortedByAmount: Boolean,
-    isGlassActive: Boolean = true,
-    isSmooth2Active: Boolean = true,
-    glassBlurIntensity: Float = 18f,
     lazyListState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    topContentPadding: Dp = 0.dp,
     onSelectCustomer: (Int) -> Unit,
-    onQuickAddTransaction: (com.example.data.CustomerEntity, Boolean) -> Unit,
-    onAddCustomerClick: () -> Unit = {},
-    onOpenUpdateDialog: () -> Unit = {},
-    onOpenSummaryDialog: () -> Unit = {}
+    onQuickAddTransaction: (com.example.data.CustomerEntity, Boolean) -> Unit = { _, _ -> },
+    @Suppress("UNUSED_PARAMETER") onAddCustomerClick: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenUpdateDialog: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenSummaryDialog: () -> Unit = {}
 ) {
-    val context = LocalContext.current
-    val mass4xEngineActive by viewModel.mass4xEngineActive.collectAsStateWithLifecycle()
-    val scrollGearSoundEnabled by viewModel.scrollGearSoundEnabled.collectAsStateWithLifecycle()
-    rememberScrollGearFeedback(lazyListState = lazyListState, enabled = scrollGearSoundEnabled)
-
+    val customerUiModels by viewModel.customerUiModels.collectAsStateWithLifecycle()
     val showCustomerAvatars by viewModel.showCustomerAvatars.collectAsStateWithLifecycle()
-    val showCustomerBoxContainer by viewModel.showCustomerBoxContainer.collectAsStateWithLifecycle()
-    val chromeCompositor4xSmooth by viewModel.chromeCompositor4xSmooth.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
     val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
-    val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
-    val customTint = GLASS_TINT_PRESETS[safeTint].color
-
+    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
+    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val isDark = isSystemInDarkTheme()
-    val telegramBlue = Color(0xFF3390EC)
-
-    // Clean, zero-overhead search focus state
-    var isSearchFocused by remember { mutableStateOf(false) }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val view = LocalView.current
+    var quickActionCustomer by remember { mutableStateOf<CustomerUiModel?>(null) }
+    val showScrollTopPill by remember {
+        derivedStateOf { lazyListState.firstVisibleItemIndex >= 4 }
+    }
+    val iosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
 
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
-        // Customer List (Smooth 120 FPS momentum scrolling with native sticky header)
+        Box(
+            modifier = Modifier.fillMaxSize()
+        ) {
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = lazyListState,
-            modifier = Modifier.fillMaxSize(),
+            flingBehavior = iosFling,
+            modifier = Modifier
+                .fillMaxSize()
+                .iosElasticRubberBand(enabled = true, mass32x = mass32xEngineActive, pcSnappy = isPcModeActive),
             contentPadding = PaddingValues(
-                top = 4.dp,
-                bottom = 120.dp, // Space for bottom dock
-                start = 12.dp,
-                end = 12.dp
-            )
+                start = 16.dp,
+                end = 16.dp,
+                top = topContentPadding + 8.dp,
+                bottom = 112.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Executive Sticky Search Bar (Locks smoothly at top)
+            // 1. Isolated Sticky Search Bar (typing does not recompose list or parent scaffold)
             stickyHeader(key = "sticky_customer_search_header", contentType = "sticky_search_header") {
-                val isSearchPinned by remember {
-                    derivedStateOf {
-                        lazyListState.firstVisibleItemIndex > 0
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
-                    color = if (isDark) {
-                        if (isSearchPinned) Color(0xF5090D16) else Color.Transparent
-                    } else {
-                        if (isSearchPinned) Color(0xF5F6F8FC) else Color.Transparent
-                    },
-                    shape = RoundedCornerShape(23.dp)
-                ) {
-                    // Executive Frosted Liquid Glass Search Bar
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("magisk_liquid_search_bar"),
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (isDark) Color(0xD9131B2A) else Color(0xEBFFFFFF),
-                        border = BorderStroke(
-                            1.1.dp,
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.28f else 0.85f),
-                                    Color.White.copy(alpha = if (isDark) 0.06f else 0.35f)
-                                )
-                            )
-                        ),
-                        shadowElevation = if (isDark) 0.dp else 4.dp
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Search",
-                                tint = telegramBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("search_customer_input"),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "ग्राहक खोजें (नाम या मोबाइल)...",
-                                        fontSize = 13.5.sp,
-                                        color = if (isDark) Color(0xFF7E8E9F) else Color(0xFF707579)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { viewModel.updateSearchQuery(it) },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    cursorBrush = SolidColor(telegramBlue),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onFocusChanged { isSearchFocused = it.isFocused }
-                                )
-                            }
-
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { viewModel.updateSearchQuery("") },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Clear",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = okTextMuted
-                                    )
-                                }
-                            }
-
-                            // Frosted Glass Sort Toggle
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = telegramBlue.copy(alpha = if (isDark) 0.22f else 0.15f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = 0.35f),
-                                            telegramBlue.copy(alpha = 0.40f)
-                                        )
-                                    )
-                                ),
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clickable {
-                                        viewModel.isSortedByAmount.value = !isSortedByAmount
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isSortedByAmount) Icons.Default.SwapVert else Icons.Default.Schedule,
-                                        contentDescription = "Sort",
-                                        tint = telegramBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                StickyCustomerSearchHeader(
+                    viewModel = viewModel,
+                    lazyListState = lazyListState,
+                    isDark = isDark
+                )
             }
 
-
-            // Customer Items (Unified Black Glass Container Box)
             if (customerUiModels.isEmpty()) {
                 item(key = "empty_placeholder", contentType = "empty_placeholder") {
-                    Card(
+                    val activeQuery = viewModel.searchQuery.collectAsStateWithLifecycle().value
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                        ),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+                            .padding(vertical = 10.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+                            .padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 40.dp),
-                            contentAlignment = Alignment.Center
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PeopleOutline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(56.dp),
-                                    tint = okTextMuted.copy(alpha = 0.5f)
-                                )
-                                Text(
-                                    text = if (searchQuery.isNotEmpty()) "No customer matching '$searchQuery'" else "No customers in your OkKhata ledger yet.",
-                                    color = okTextMuted,
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = "Tap '+ ADD CUSTOMER' below to start recording credit.",
-                                    color = OkGreenPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.PeopleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(56.dp),
+                                tint = okTextMuted.copy(alpha = 0.5f)
+                            )
+                            Text(
+                                text = if (activeQuery.isNotEmpty()) "No customer matching '$activeQuery'" else "No customers in your OkKhata ledger yet.",
+                                color = okTextMuted,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Tap '+ ADD CUSTOMER' below to start recording credit.",
+                                color = OkGreenPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
             } else {
-                itemsIndexed(
+                items(
                     items = customerUiModels,
-                    key = { _, item -> item.customer.id },
-                    contentType = { _, _ -> "customer_item" }
-                ) { index, uiModel ->
+                    key = { it.customer.id },
+                    contentType = { "customer_item" }
+                ) { uiModel ->
+                    val onItemClick = remember(uiModel.customer.id, onSelectCustomer) {
+                        { onSelectCustomer(uiModel.customer.id) }
+                    }
+                    val onItemLongClick = remember(uiModel) {
+                        {
+                            try {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            } catch (_: Exception) {}
+                            quickActionCustomer = uiModel
+                        }
+                    }
                     CustomerItemCard(
                         uiModel = uiModel,
+                        modifier = Modifier.iosBookScrollAnimation(
+                            lazyListState = lazyListState,
+                            itemKey = uiModel.customer.id,
+                            enabled = true
+                        ),
                         isGlassActive = isGlassActive,
                         showAvatar = showCustomerAvatars,
-                        showBoxContainer = showCustomerBoxContainer,
-                        showDivider = index < customerUiModels.size - 1,
                         tintIndex = glassTintIndex,
+                        customTintColor = if (customColorEnabled) Color(customColorArgb) else null,
                         specularIntensity = specularIntensity,
-                        onClick = { onSelectCustomer(uiModel.customer.id) }
+                        chromaticGlow = chromaticGlowEnabled,
+                        isDark = isDark,
+                        primaryColor = primaryColor,
+                        onClick = onItemClick,
+                        onLongClick = onItemLongClick
                     )
                 }
             }
+        }
+        }
+        }
+
+        // Floating iOS Liquid Glass "Scroll to Top" pill
+        AnimatedVisibility(
+            visible = showScrollTopPill,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.82f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 90.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .liquidGlass(
+                        shape = RoundedCornerShape(999.dp),
+                        surfaceColor = if (isDark) Color(0xD616202A) else Color(0xEAFFFFFF),
+                        highlightStart = Color.White.copy(alpha = if (isDark) 0.50f else 0.95f),
+                        highlightEnd = Color.White.copy(alpha = 0.12f),
+                        borderWidth = 1.1.dp,
+                        elevation = 0.dp
+                    )
+                    .clickable {
+                        try {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        } catch (_: Exception) {}
+                        coroutineScope.launch {
+                            lazyListState.animateScrollToItem(0)
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("dashboard_scroll_top_pill")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Scroll to top",
+                    tint = primaryColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "ऊपर जाएँ",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+
+    // Long-Press Quick Action Liquid Glass Dialog for instant You Gave / You Got / Call
+    if (quickActionCustomer != null) {
+        val targetUi = quickActionCustomer!!
+        val target = targetUi.customer
+        val bal = targetUi.netBalance
+        val balColor = when {
+            bal > 0 -> DueAccentGreen
+            bal < 0 -> AdvanceAccentRed
+            else -> okTextMuted
+        }
+        Dialog(onDismissRequest = { quickActionCustomer = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(
+                        shape = RoundedCornerShape(26.dp),
+                        surfaceColor = if (isDark) Color(0xEB111827) else Color(0xF5FFFFFF),
+                        highlightStart = Color.White.copy(alpha = if (isDark) 0.45f else 0.95f),
+                        highlightEnd = Color.White.copy(alpha = 0.12f),
+                        borderWidth = 1.2.dp,
+                        elevation = 0.dp
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .background(targetUi.avatarBgColor, CustomerAvatarShape)
+                                .border(1.dp, targetUi.avatarBorderColor, CustomerAvatarShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = targetUi.initialChar,
+                                color = targetUi.avatarColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 17.sp
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = target.name,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    bal > 0 -> "₹${targetUi.formattedBalance} लेना है"
+                                    bal < 0 -> "₹${targetUi.formattedBalance} देना है"
+                                    else -> "₹0 चुकता"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = balColor
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { quickActionCustomer = null },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = okTextMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidGlassButton(
+                        text = "↑ दिए (Gave)",
+                        onClick = {
+                            quickActionCustomer = null
+                            onQuickAddTransaction(target, true)
+                        },
+                        accentColor = Color(0xFFEF4444),
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiquidGlassButton(
+                        text = "↓ मिले (Got)",
+                        onClick = {
+                            quickActionCustomer = null
+                            onQuickAddTransaction(target, false)
+                        },
+                        accentColor = Color(0xFF10B981),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (target.phone.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                quickActionCustomer = null
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${target.phone}")))
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Could not open dialer", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Call", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            quickActionCustomer = null
+                            onSelectCustomer(target.id)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("खाता खोलें", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 📖 Book-Inward & iOS-Outward Scroll Animation
+ * - Going IN toward top/bottom edges: smoothly curves INWARD like a folded book page (zero outward poke or card overlap).
+ * - Coming OUT into the viewport: unrolls cleanly to 100% flat iOS glide + elastic rubber-band overscroll at bounds.
+ */
+fun Modifier.iosBookScrollAnimation(
+    lazyListState: LazyListState,
+    itemKey: Any,
+    enabled: Boolean = true
+): Modifier {
+    if (!enabled) return this
+    return this.graphicsLayer {
+        val layoutInfo = lazyListState.layoutInfo
+        val visible = layoutInfo.visibleItemsInfo
+        val count = visible.size
+        if (count == 0) return@graphicsLayer
+
+        // O(1) edge-only check: only the top/bottom entering/exiting cards ever tilt; middle cards skip immediately
+        val itemInfo: LazyListItemInfo? = when {
+            visible[0].key == itemKey -> visible[0]
+            count > 1 && visible[1].key == itemKey -> visible[1]
+            visible[count - 1].key == itemKey -> visible[count - 1]
+            count > 2 && visible[count - 2].key == itemKey -> visible[count - 2]
+            else -> null
+        }
+
+        if (itemInfo == null) {
+            if (rotationX != 0f) rotationX = 0f
+            if (scaleX != 1f) scaleX = 1f
+            if (scaleY != 1f) scaleY = 1f
+            return@graphicsLayer
+        }
+
+        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
+        val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
+        val viewportHeight = viewportEnd - viewportStart
+        if (viewportHeight <= 0f) return@graphicsLayer
+
+        val itemHeight = itemInfo.size.toFloat().coerceAtLeast(1f)
+        val itemTop = itemInfo.offset.toFloat()
+        val itemBottom = itemTop + itemHeight
+
+        val edgeZone = viewportHeight * 0.085f
+        val topOverflow = (viewportStart + edgeZone - itemTop).coerceAtLeast(0f)
+        val bottomOverflow = (itemBottom - (viewportEnd - edgeZone)).coerceAtLeast(0f)
+
+        if (topOverflow <= 0f && bottomOverflow <= 0f) {
+            if (rotationX != 0f) rotationX = 0f
+            if (scaleX != 1f) scaleX = 1f
+            if (scaleY != 1f) scaleY = 1f
+            return@graphicsLayer
+        }
+
+        val normRange = (edgeZone + itemHeight * 0.6f).coerceAtLeast(1f)
+        cameraDistance = 22f * density
+        if (topOverflow > bottomOverflow) {
+            val t = (topOverflow / normRange).coerceIn(0f, 1f)
+            val s = t * t * (3f - 2f * t)
+            transformOrigin = TransformOrigin(0.5f, 1f)
+            rotationX = 5.5f * s
+            val tuck = 1f - 0.025f * s
+            scaleX = tuck
+            scaleY = tuck
+        } else {
+            val t = (bottomOverflow / normRange).coerceIn(0f, 1f)
+            val s = t * t * (3f - 2f * t)
+            transformOrigin = TransformOrigin(0.5f, 0f)
+            rotationX = -5.5f * s
+            val tuck = 1f - 0.025f * s
+            scaleX = tuck
+            scaleY = tuck
         }
     }
 }
@@ -1292,17 +2119,51 @@ private val SettledBadgeGrayBg = Color(0x20707579)
 private val SettledTextGray = Color(0xFF707579)
 private val FastCardDividerColor = Color(0x18707579)
 
+private val CustomerCardShape = RoundedCornerShape(20.dp)
+private val CustomerAvatarShape = RoundedCornerShape(13.dp)
+private val CustomerBadgeShape = RoundedCornerShape(8.dp)
+private val StatusStripShape = RoundedCornerShape(999.dp)
+private val DarkCardBg = Color(0xFF111827)
+private val LightCardBg = Color(0xFFFFFFFF)
+private val DarkCardBorder = BorderStroke(1.dp, Color(0xFF1E293B))
+private val LightCardBorder = BorderStroke(1.dp, Color(0xFFE2E8F0))
+private val DueAccentGreen = Color(0xFF10B981)
+private val DueBadgeDarkBg = Color(0x2410B981)
+private val DueBadgeLightBg = Color(0x1A10B981)
+private val DueBadgeBorder = BorderStroke(0.8.dp, Color(0x4D10B981))
+private val AdvanceAccentRed = Color(0xFFEF4444)
+private val AdvanceBadgeDarkBg = Color(0x24EF4444)
+private val AdvanceBadgeLightBg = Color(0x1AEF4444)
+private val AdvanceBadgeBorder = BorderStroke(0.8.dp, Color(0x4DEF4444))
+private val SettledDarkBg = Color(0xFF1E293B)
+private val SettledLightBg = Color(0xFFF1F5F9)
+private val MutedDarkText = Color(0xFF94A3B8)
+private val MutedLightText = Color(0xFF64748B)
+private val SettledDarkAmount = Color(0xFF64748B)
+private val SettledLightAmount = Color(0xFF94A3B8)
+private val TabularAmountStyle = TextStyle(fontFeatureSettings = "tnum")
+private val ZeroCardElevation @Composable get() = CardDefaults.cardElevation(defaultElevation = 0.dp)
+
+private val CustomerTitleDark = Color(0xFFF8FAFC)
+private val CustomerTitleLight = Color(0xFF0F172A)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CustomerItemCard(
     uiModel: CustomerUiModel,
     modifier: Modifier = Modifier,
-    isGlassActive: Boolean = true,
+    isGlassActive: Boolean = false,
     showAvatar: Boolean = true,
-    showBoxContainer: Boolean = true,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(20.dp),
-    showDivider: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") showBoxContainer: Boolean = true,
+    shape: androidx.compose.ui.graphics.Shape = CustomerCardShape,
+    @Suppress("UNUSED_PARAMETER") showDivider: Boolean = false,
     tintIndex: Int = 0,
+    customTintColor: Color? = null,
     specularIntensity: Float = 0.70f,
+    chromaticGlow: Boolean = true,
+    isDark: Boolean = isSystemInDarkTheme(),
+    primaryColor: Color = MaterialTheme.colorScheme.primary,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val name = uiModel.customer.name
@@ -1310,193 +2171,222 @@ fun CustomerItemCard(
     val balance = uiModel.netBalance
     val formattedBalance = uiModel.formattedBalance
     val phoneDisplay = uiModel.phoneDisplay
-    val isDark = isSystemInDarkTheme()
+    val cardBg = if (isDark) DarkCardBg else LightCardBg
+    val cardBorder = if (isDark) DarkCardBorder else LightCardBorder
+    val mutedColor = if (isDark) MutedDarkText else MutedLightText
+    val settledBg = if (isDark) SettledDarkBg else SettledLightBg
+    val settledAmtColor = if (isDark) SettledDarkAmount else SettledLightAmount
+    val activeGlassTint = customTintColor ?: if (tintIndex > 0) {
+        GLASS_TINT_PRESETS[tintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
+    } else null
 
-    Card(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-            .clickable(onClick = onClick)
+            .then(
+                if (isGlassActive) {
+                    Modifier.liquidGlassCached(
+                        isDark = isDark,
+                        shape = shape,
+                        surfaceColor = null,
+                        highlightStart = (activeGlassTint ?: Color.White).copy(alpha = if (isDark) 0.56f else 0.94f),
+                        borderWidth = 1.1.dp,
+                        specularIntensity = specularIntensity,
+                        chromaticGlow = chromaticGlow,
+                        tintColor = activeGlassTint,
+                        clipContent = false
+                    )
+                } else {
+                    Modifier
+                        .background(cardBg, shape)
+                        .border(cardBorder, shape)
+                }
+            )
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                }
+            )
+            .padding(vertical = 13.dp, horizontal = 14.dp)
             .testTag("customer_item_${uiModel.customer.id}"),
-        shape = shape,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDark) Color(0xFF131B2A) else Color(0xFFFFFFFF)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 0.dp else 2.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFE2E8F0)
-        )
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Left: Status Accent Strip + Monogram Avatar + Customer Details
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            // Left: Monogram Avatar + Customer Details
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                if (showAvatar) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .background(uiModel.avatarBgColor, RoundedCornerShape(14.dp))
-                            .border(1.2.dp, uiModel.avatarBorderColor, RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = initialChar,
-                            color = uiModel.avatarColor,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
-                        )
-                        if (uiModel.customer.autoSmsEnabled) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(13.dp)
-                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                    .border(1.2.dp, if (isDark) Color(0xFF131B2A) else Color.White, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = "Auto SMS",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(8.dp)
-                                )
-                            }
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(32.dp)
+                    .background(
+                        color = when {
+                            balance > 0 -> DueAccentGreen
+                            balance < 0 -> AdvanceAccentRed
+                            else -> settledBg
+                        },
+                        shape = StatusStripShape
+                    )
+            )
+
+            if (showAvatar) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(uiModel.avatarBgColor, CustomerAvatarShape)
+                        .border(1.1.dp, uiModel.avatarBorderColor, CustomerAvatarShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initialChar,
+                        color = uiModel.avatarColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.5.sp
+                    )
+                    if (uiModel.customer.autoSmsEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(13.dp)
+                                .background(primaryColor, CircleShape)
+                                .border(1.2.dp, cardBg, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Auto SMS",
+                                tint = Color.White,
+                                modifier = Modifier.size(8.dp)
+                            )
                         }
                     }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = name,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.5.sp,
-                        color = if (isDark) Color.White else Color(0xFF0F172A),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = phoneDisplay,
-                        fontSize = 12.sp,
-                        color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
-            // Right: Amount + Status Pill + Chevron
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.End) {
-                    when {
-                        balance > 0 -> {
-                            Text(
-                                text = "₹$formattedBalance",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp,
-                                color = Color(0xFF10B981)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF10B981).copy(alpha = if (isDark) 0.16f else 0.12f),
-                                border = BorderStroke(0.8.dp, Color(0xFF10B981).copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(5.dp)
-                                            .background(Color(0xFF10B981), CircleShape)
-                                    )
-                                    Text(
-                                        text = "लेना है",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF10B981)
-                                    )
-                                }
-                            }
-                        }
-                        balance < 0 -> {
-                            Text(
-                                text = "₹$formattedBalance",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp,
-                                color = Color(0xFFEF4444)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFFEF4444).copy(alpha = if (isDark) 0.16f else 0.12f),
-                                border = BorderStroke(0.8.dp, Color(0xFFEF4444).copy(alpha = 0.35f))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(5.dp)
-                                            .background(Color(0xFFEF4444), CircleShape)
-                                    )
-                                    Text(
-                                        text = "देना है",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFEF4444)
-                                    )
-                                }
-                            }
-                        }
-                        else -> {
-                            Text(
-                                text = "₹0",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9)
-                            ) {
-                                Text(
-                                    text = "हिसाब चुकता",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Icon(
-                    imageVector = Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = if (isDark) Color(0xFF64748B) else Color(0xFF94A3B8),
-                    modifier = Modifier.size(18.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.5.sp,
+                    letterSpacing = (-0.2).sp,
+                    color = if (isDark) CustomerTitleDark else CustomerTitleLight,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = phoneDisplay,
+                    fontSize = 12.sp,
+                    color = mutedColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // Right: Tabular Amount + Status Pill + Chevron
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.End) {
+                when {
+                    balance > 0 -> {
+                        Text(
+                            text = "₹$formattedBalance",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.5.sp,
+                            style = TabularAmountStyle,
+                            color = DueAccentGreen
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .background(if (isDark) DueBadgeDarkBg else DueBadgeLightBg, CustomerBadgeShape)
+                                .border(DueBadgeBorder, CustomerBadgeShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .background(DueAccentGreen, CircleShape)
+                            )
+                            Text(
+                                text = "लेना है",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DueAccentGreen
+                            )
+                        }
+                    }
+                    balance < 0 -> {
+                        Text(
+                            text = "₹$formattedBalance",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.5.sp,
+                            style = TabularAmountStyle,
+                            color = AdvanceAccentRed
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .background(if (isDark) AdvanceBadgeDarkBg else AdvanceBadgeLightBg, CustomerBadgeShape)
+                                .border(AdvanceBadgeBorder, CustomerBadgeShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .background(AdvanceAccentRed, CircleShape)
+                            )
+                            Text(
+                                text = "देना है",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AdvanceAccentRed
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "₹0",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            style = TabularAmountStyle,
+                            color = settledAmtColor
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(settledBg, CustomerBadgeShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "चुकता",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = mutedColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = settledAmtColor,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -1520,6 +2410,7 @@ fun getChatDateHeader(timestamp: Long): String {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CustomerDetailContent(
+    customerId: Int = 0,
     viewModel: KhataViewModel,
     onBack: () -> Unit
 ) {
@@ -1530,8 +2421,19 @@ fun CustomerDetailContent(
     val upiId by viewModel.upiId.collectAsStateWithLifecycle()
     val shopkeeperPhotoPath by viewModel.shopkeeperPhotoPath.collectAsStateWithLifecycle()
     val securityPin by viewModel.securityPin.collectAsStateWithLifecycle()
-    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isDark = isSystemInDarkTheme()
+    val colorScheme = MaterialTheme.colorScheme
+    val primaryColor = colorScheme.primary
+    val errorColor = colorScheme.error
+    val surfaceVariant = colorScheme.surfaceVariant
+    val errorContainer = colorScheme.errorContainer
+    val primaryContainer = colorScheme.primaryContainer
+    val onSurfaceColor = colorScheme.onSurface
+    val surfaceColor = colorScheme.surface
+
     val showCustomerAvatars by viewModel.showCustomerAvatars.collectAsStateWithLifecycle()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
 
     var showAddTxDialog by remember { mutableStateOf(false) }
     var isAddingCredit by remember { mutableStateOf(true) } // true = YOU GAVE, false = YOU GOT
@@ -1547,103 +2449,204 @@ fun CustomerDetailContent(
     var txToDelete by remember { mutableStateOf<TransactionEntity?>(null) }
     var txForHoldOptions by remember { mutableStateOf<TransactionEntity?>(null) }
 
-    if (activeCustomerUiModel == null) {
+    // Instant Frame-1 render from cached dashboard UiModel (eliminates loading spinner flash)
+    val resolvedCustomerUiModel = activeCustomerUiModel ?: remember(customerId) {
+        if (customerId > 0) viewModel.getCachedCustomerUiModel(customerId) else null
+    }
+    if (resolvedCustomerUiModel == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = OkGreenPrimary)
         }
         return
     }
 
-    val customer = activeCustomerUiModel!!.customer
-    val netBalance = activeCustomerUiModel!!.netBalance
+    val customer = resolvedCustomerUiModel.customer
+    val netBalance = resolvedCustomerUiModel.netBalance
 
-    // Pre-computed on Dispatchers.Default (Background Thread) - zero lag on UI/Main thread
+    // Pre-computed on Dispatchers.Default (Background Thread) - paginated for instant load even with 50k+ rows
     val groupedTransactions by viewModel.activeGroupedTransactions.collectAsStateWithLifecycle()
+    val totalCustomerTxCount by viewModel.activeCustomerTotalTxCount.collectAsStateWithLifecycle()
+    val lastTxEvent by viewModel.lastAddedTransactionEvent.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
-    val scrollGearSoundEnabled by viewModel.scrollGearSoundEnabled.collectAsStateWithLifecycle()
-    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
-    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
-    val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
-    val customTint = GLASS_TINT_PRESETS[safeTint].color
-    rememberScrollGearFeedback(lazyListState = listState, enabled = scrollGearSoundEnabled)
-
-    // Smoothly detect when user has scrolled down the ledger
-    val isLedgerScrolled by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 30
-        }
+    val coroutineScope = rememberCoroutineScope()
+    val detailView = LocalView.current
+    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val showJumpLatestPill by remember {
+        derivedStateOf { listState.canScrollForward }
     }
+    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var hasScrolledInitial by remember(customer.id) { mutableStateOf(false) }
 
-    // Automatically scroll to the bottom (latest transaction/amount) on open and when transactions change
-    LaunchedEffect(activeTransactions.size, customer.id) {
-        if (activeTransactions.isNotEmpty()) {
-            val totalItems = 2 + groupedTransactions.size + activeTransactions.size
+    // Scroll to bottom once on open (or when a new tx is added), never yanking back when loading older entries
+    LaunchedEffect(customer.id, groupedTransactions.isNotEmpty()) {
+        if (!hasScrolledInitial && groupedTransactions.isNotEmpty()) {
+            hasScrolledInitial = true
+            val hasMore = totalCustomerTxCount > activeTransactions.size
+            val totalItems = (if (hasMore) 3 else 2) + groupedTransactions.size + activeTransactions.size
             listState.scrollToItem((totalItems - 1).coerceAtLeast(0))
         }
     }
+    LaunchedEffect(lastTxEvent?.id, lastTxEvent?.timestamp) {
+        if (lastTxEvent?.customerId == customer.id && groupedTransactions.isNotEmpty()) {
+            val hasMore = totalCustomerTxCount > activeTransactions.size
+            val totalItems = (if (hasMore) 3 else 2) + groupedTransactions.size + activeTransactions.size
+            listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+        }
+    }
+
+    val detailIosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
 
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
-        // Chat Transaction List (Scrolls smoothly underneath floating top bar & bottom bar with high-performance view recycling)
+        Box(
+            modifier = Modifier.fillMaxSize()
+        ) {
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+        // Chat Transaction List (Smooth iOS scroll & rubber-band overscroll)
         LazyColumn(
             state = listState,
+            flingBehavior = detailIosFling,
             modifier = Modifier
                 .fillMaxSize()
+                .iosElasticRubberBand(enabled = true, mass32x = mass32xEngineActive, pcSnappy = isPcModeActive)
                 .padding(horizontal = 14.dp)
                 .testTag("customer_transaction_lazy_column"),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(top = 68.dp, bottom = 114.dp)
+            contentPadding = PaddingValues(top = statusTopPadding + 68.dp, bottom = 114.dp)
         ) {
-            // Net Balance Header Card (Scrolls smoothly upwards when scrolling the ledger)
+            // Net Balance Header Card (Clean crisp surface - glass reserved strictly for bars & buttons)
             item(key = "net_balance_card", contentType = "header_card") {
-                IosLiquidGlassBox(
+                val detailBalColor = when {
+                    netBalance > 0 -> DueAccentGreen
+                    netBalance < 0 -> AdvanceAccentRed
+                    else -> okTextMuted
+                }
+                val headerCardShape = remember { RoundedCornerShape(22.dp) }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    borderWidth = 1.2.dp,
-                    tintColor = if (safeTint > 0) customTint else null,
-                    specularIntensity = specularIntensity
+                        .iosBookScrollAnimation(
+                            lazyListState = listState,
+                            itemKey = "net_balance_card",
+                            enabled = true
+                        )
+                        .padding(vertical = 4.dp)
+                        .clip(headerCardShape)
+                        .background(if (isDark) DarkCardBg else LightCardBg, headerCardShape)
+                        .border(if (isDark) DarkCardBorder else LightCardBorder, headerCardShape)
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                        val animatedNetBalance by animateFloatAsState(
+                            targetValue = netBalance.toFloat(),
+                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                            label = "detailRollingBalance"
+                        )
                         Text(
-                            text = "NET BALANCE (कुल बकाया)",
-                            fontSize = 11.sp,
+                            text = "NET LEDGER BALANCE · कुल बकाया",
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.9.sp,
                             fontWeight = FontWeight.Bold,
                             color = okTextMuted
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "₹${formatAmount(kotlin.math.abs(netBalance))}",
-                            fontSize = 28.sp,
+                            text = "₹${formatAmount(kotlin.math.abs(animatedNetBalance.toDouble()))}",
+                            fontSize = 32.sp,
                             fontWeight = FontWeight.Black,
-                            color = when {
-                                netBalance > 0 -> MaterialTheme.colorScheme.primary
-                                netBalance < 0 -> MaterialTheme.colorScheme.error
-                                else -> okTextMuted
-                            }
+                            style = TabularAmountStyle,
+                            color = detailBalColor
                         )
-                        Text(
-                            text = when {
-                                netBalance > 0 -> "You Will Get from ${customer.name} (देंगे)"
-                                netBalance < 0 -> "You Will Give to ${customer.name} (लेंगे)"
-                                else -> "Settled Balance (कोई बकाया नहीं)"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = when {
-                                netBalance > 0 -> MaterialTheme.colorScheme.primary
-                                netBalance < 0 -> MaterialTheme.colorScheme.error
-                                else -> okTextMuted
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    detailBalColor.copy(alpha = if (isDark) 0.16f else 0.10f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .border(
+                                    0.8.dp,
+                                    detailBalColor.copy(alpha = 0.35f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    netBalance > 0 -> "● You Will Get from ${customer.name} (देंगे)"
+                                    netBalance < 0 -> "● You Will Give to ${customer.name} (लेंगे)"
+                                    else -> "Settled Balance (कोई बकाया नहीं)"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = detailBalColor
+                            )
+                        }
+
+                        val (totalGave, totalGot) = remember(activeTransactions) {
+                            var gave = 0.0
+                            var got = 0.0
+                            for (i in 0 until activeTransactions.size) {
+                                val t = activeTransactions[i]
+                                if (!t.isDeleted) {
+                                    if (t.isCredit) gave += t.amount else got += t.amount
+                                }
                             }
-                        )
+                            gave to got
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        AdvanceAccentRed.copy(alpha = if (isDark) 0.12f else 0.07f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .border(0.7.dp, AdvanceAccentRed.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("↑ दिए", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = okTextMuted)
+                                Text(
+                                    text = "₹${formatAmount(totalGave)}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TabularAmountStyle,
+                                    color = AdvanceAccentRed
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        DueAccentGreen.copy(alpha = if (isDark) 0.12f else 0.07f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .border(0.7.dp, DueAccentGreen.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("↓ मिले", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = okTextMuted)
+                                Text(
+                                    text = "₹${formatAmount(totalGot)}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TabularAmountStyle,
+                                    color = DueAccentGreen
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(10.dp))
 
@@ -1676,7 +2679,9 @@ fun CustomerDetailContent(
                             )
                             AssistChip(
                                 onClick = {
-                                    shareOkCreditCardOnWhatsApp(context, customer, netBalance, shopName, upiId, shopkeeperPhotoPath)
+                                    coroutineScope.launch {
+                                        shareOkCreditCardOnWhatsApp(context, customer, netBalance, shopName, upiId, shopkeeperPhotoPath)
+                                    }
                                 },
                                 label = { Text("🖼️ OkCard") },
                                 leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, tint = OkGreenPrimary) }
@@ -1692,16 +2697,18 @@ fun CustomerDetailContent(
 
                         if (customer.autoSmsEnabled) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = OkGreenLight.copy(alpha = 0.8f),
-                                border = BorderStroke(1.dp, OkGreenPrimary.copy(alpha = 0.4f)),
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(OkGreenLight.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+                                    .border(1.dp, OkGreenPrimary.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                                     .clickable { showAutoSmsDialog = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -1726,7 +2733,6 @@ fun CustomerDetailContent(
                                 }
                             }
                         }
-                    }
                 }
             }
 
@@ -1773,6 +2779,42 @@ fun CustomerDetailContent(
                     }
                 }
             } else {
+                val remainingOlderCount = (totalCustomerTxCount - activeTransactions.size).coerceAtLeast(0)
+                if (remainingOlderCount > 0) {
+                    item(key = "load_more_older_tx", contentType = "load_more_button") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(surfaceVariant.copy(alpha = 0.85f))
+                                    .border(1.dp, primaryColor.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                                    .clickable { viewModel.loadMoreTransactions() }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                                    .testTag("load_more_older_tx_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = "Load older entries",
+                                    tint = primaryColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "पुराने हिसाब लोड करें ($remainingOlderCount+ और)",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = primaryColor
+                                )
+                            }
+                        }
+                    }
+                }
                 groupedTransactions.forEach { group ->
                     stickyHeader(key = "date_header_${group.dateHeader}", contentType = "chat_date_header") {
                         Box(
@@ -1781,18 +2823,17 @@ fun CustomerDetailContent(
                                 .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
-                                border = BorderStroke(0.5.dp, Color.LightGray.copy(alpha = 0.35f)),
-                                shadowElevation = 1.dp
+                            Box(
+                                modifier = Modifier
+                                    .background(surfaceVariant.copy(alpha = 0.88f), ChatDateHeaderShape)
+                                    .border(0.5.dp, Color.LightGray.copy(alpha = 0.35f), ChatDateHeaderShape)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = group.dateHeader,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = okTextMuted,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    color = okTextMuted
                                 )
                             }
                         }
@@ -1803,44 +2844,53 @@ fun CustomerDetailContent(
                         key = { it.id },
                         contentType = { "transaction_chat_bubble" }
                     ) { tx ->
+                        val onHoldTx = remember(tx) { { txForHoldOptions = tx } }
                         TransactionChatBubble(
                             transaction = tx,
-                            modifier = Modifier.animateItemPlacement(),
-                            isGlassActive = isGlassActive,
-                            onEdit = {
-                                pendingPinAction = PinAction.EditTx(tx)
-                            },
-                            onDelete = {
-                                txToDelete = tx
-                            },
-                            onRestore = {
-                                pendingPinAction = PinAction.RestoreTx(tx)
-                            },
-                            onLongPress = {
-                                txForHoldOptions = tx
-                            }
+                            modifier = Modifier.iosBookScrollAnimation(
+                                lazyListState = listState,
+                                itemKey = tx.id,
+                                enabled = true
+                            ),
+                            isGlassActive = false,
+                            isDark = isDark,
+                            primaryColor = primaryColor,
+                            errorColor = errorColor,
+                            surfaceVariant = surfaceVariant,
+                            errorContainer = errorContainer,
+                            primaryContainer = primaryContainer,
+                            onSurfaceColor = onSurfaceColor,
+                            surfaceColor = surfaceColor,
+                            onLongPress = onHoldTx
                         )
                     }
                 }
             }
         }
+        }
+        }
 
-        // 1. Floating Top Bar (Header with customer info & actions)
+        // 1. Floating Glass Top Bar (Header with customer info & actions)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
+                .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            IosLiquidGlassBox(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("customer_detail_glass_top_bar"),
-                shape = RoundedCornerShape(20.dp),
-                borderWidth = 1.2.dp,
-                tintColor = if (safeTint > 0) customTint else null,
-                specularIntensity = specularIntensity
+                    .height(54.dp)
+                    .liquidGlass(
+                        shape = RoundedCornerShape(22.dp),
+                        surfaceColor = if (isDark) Color(0xD616202A) else Color(0xE8FFFFFF),
+                        highlightStart = Color.White.copy(alpha = if (isDark) 0.42f else 0.90f),
+                        highlightEnd = Color.White.copy(alpha = 0.08f),
+                        borderWidth = 1.1.dp,
+                        elevation = 0.dp
+                    )
+                    .testTag("customer_detail_glass_top_bar")
             ) {
                 Row(
                     modifier = Modifier
@@ -1863,24 +2913,23 @@ fun CustomerDetailContent(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = onSurfaceColor
                             )
                         }
 
                         if (showCustomerAvatars) {
-                            Surface(
-                                shape = CircleShape,
-                                color = getAvatarColor(customer.name),
-                                modifier = Modifier.size(36.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(getAvatarColor(customer.name), CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = customer.name.take(1).uppercase(),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
-                                    )
-                                }
+                                Text(
+                                    text = customer.name.take(1).uppercase(),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
                             }
                         }
 
@@ -1959,73 +3008,108 @@ fun CustomerDetailContent(
             }
         }
 
-        // 2. Floating Bottom Action Buttons: YOU GAVE vs YOU GOT
+        // Floating iOS Liquid Glass "Latest Entry" pill when scrolled up in ledger
+        AnimatedVisibility(
+            visible = showJumpLatestPill && activeTransactions.isNotEmpty(),
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.82f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 92.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .liquidGlass(
+                        shape = RoundedCornerShape(999.dp),
+                        surfaceColor = if (isDark) Color(0xD616202A) else Color(0xEAFFFFFF),
+                        highlightStart = Color.White.copy(alpha = if (isDark) 0.50f else 0.95f),
+                        highlightEnd = Color.White.copy(alpha = 0.12f),
+                        borderWidth = 1.1.dp,
+                        elevation = 0.dp
+                    )
+                    .clickable {
+                        try {
+                            detailView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        } catch (_: Exception) {}
+                        coroutineScope.launch {
+                            val totalItems = 2 + groupedTransactions.size + activeTransactions.size
+                            listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("detail_scroll_latest_pill")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Jump to latest entry",
+                    tint = primaryColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "नया हिसाब",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = onSurfaceColor
+                )
+            }
+        }
+
+        // 2. Floating Glass Bottom Action Bar & LiquidGlassButtons: YOU GAVE vs YOU GOT
+        val isDarkDetailBottom = isSystemInDarkTheme()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .padding(start = 14.dp, end = 14.dp, bottom = 36.dp)
+                .navigationBarsPadding()
+                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
         ) {
-            IosLiquidGlassBox(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("ledger_floating_bottom_bar"),
-                shape = RoundedCornerShape(20.dp),
-                borderWidth = 1.2.dp,
-                tintColor = if (safeTint > 0) customTint else null,
-                specularIntensity = specularIntensity
+                    .liquidGlass(
+                        shape = RoundedCornerShape(28.dp),
+                        surfaceColor = if (isDarkDetailBottom) Color(0xD616202A) else Color(0xE8FFFFFF),
+                        highlightStart = Color.White.copy(alpha = if (isDarkDetailBottom) 0.42f else 0.90f),
+                        highlightEnd = Color.White.copy(alpha = 0.08f),
+                        borderWidth = 1.1.dp,
+                        elevation = 0.dp
+                    )
+                    .testTag("ledger_floating_bottom_bar")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // YOU GAVE (आपने दिए) - Red Button
-                    Button(
+                    // YOU GAVE (आपने दिए) - Red LiquidGlassButton
+                    LiquidGlassButton(
+                        text = "↑ YOU GAVE ₹ (दिए)",
                         onClick = {
                             isAddingCredit = true
                             showAddTxDialog = true
                         },
+                        accentColor = Color(0xFFEF4444),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .testTag("you_gave_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        shape = RoundedCornerShape(14.dp),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text("YOU GAVE ₹\n(आपने दिए)", fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = TextAlign.Center, color = Color.White)
-                        }
-                    }
+                            .testTag("you_gave_button")
+                    )
 
-                    // YOU GOT (आपको मिले) - Green / Primary Button
-                    Button(
+                    // YOU GOT (आपको मिले) - Green LiquidGlassButton
+                    LiquidGlassButton(
+                        text = "↓ YOU GOT ₹ (मिले)",
                         onClick = {
                             isAddingCredit = false
                             showAddTxDialog = true
                         },
+                        accentColor = Color(0xFF10B981),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .testTag("you_got_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = OkGreenPrimary),
-                        shape = RoundedCornerShape(14.dp),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text("YOU GOT ₹\n(आपको मिले)", fontWeight = FontWeight.Bold, fontSize = 11.sp, textAlign = TextAlign.Center, color = Color.White)
-                        }
-                    }
+                            .testTag("you_got_button")
+                    )
                 }
             }
         }
@@ -2035,6 +3119,8 @@ fun CustomerDetailContent(
     if (showAddTxDialog) {
         AddTransactionDialog(
             isCredit = isAddingCredit,
+            customerName = customer.name,
+            currentDueBalance = netBalance,
             onDismiss = { showAddTxDialog = false },
             onSave = { amount, remarks ->
                 viewModel.addTransaction(
@@ -2123,10 +3209,11 @@ fun CustomerDetailContent(
     }
 
     if (showCustomerProfileSheet) {
+        val activeTxCount = remember(activeTransactions) { activeTransactions.count { !it.isDeleted } }
         WhatsAppCustomerProfileSheet(
             customer = customer,
             netBalance = netBalance,
-            transactionCount = activeTransactions.count { !it.isDeleted },
+            transactionCount = activeTxCount,
             shopName = shopName,
             upiId = upiId,
             securityPin = securityPin,
@@ -2259,15 +3346,34 @@ fun CustomerDetailContent(
     }
 }
 
+private val ChatDateHeaderShape = RoundedCornerShape(12.dp)
+private val CreditBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp)
+private val DebitBubbleShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 16.dp)
+private val EditedBadgeShape = RoundedCornerShape(4.dp)
+private val HoldBadgeShape = RoundedCornerShape(6.dp)
+private val DeletedBubbleBorderColor = Color.LightGray.copy(alpha = 0.35f)
+private val DeletedBubbleIconBg = Color.Gray.copy(alpha = 0.2f)
+private val BubbleDividerDark = Color.White.copy(alpha = 0.06f)
+private val BubbleDividerLight = Color.Black.copy(alpha = 0.05f)
+private val HoldBadgeBorderColor = Color.Gray.copy(alpha = 0.2f)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TransactionChatBubble(
     transaction: TransactionEntity,
     modifier: Modifier = Modifier,
-    isGlassActive: Boolean = true,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onRestore: (() -> Unit)? = null,
+    isGlassActive: Boolean = false,
+    isDark: Boolean = isSystemInDarkTheme(),
+    primaryColor: Color = MaterialTheme.colorScheme.primary,
+    errorColor: Color = MaterialTheme.colorScheme.error,
+    surfaceVariant: Color = MaterialTheme.colorScheme.surfaceVariant,
+    errorContainer: Color = MaterialTheme.colorScheme.errorContainer,
+    primaryContainer: Color = MaterialTheme.colorScheme.primaryContainer,
+    onSurfaceColor: Color = MaterialTheme.colorScheme.onSurface,
+    surfaceColor: Color = MaterialTheme.colorScheme.surface,
+    @Suppress("UNUSED_PARAMETER") onEdit: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onDelete: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onRestore: (() -> Unit)? = null,
     onLongPress: () -> Unit = {}
 ) {
     val timeStr = remember(transaction.timestamp) {
@@ -2279,120 +3385,82 @@ fun TransactionChatBubble(
     val isDeleted = transaction.isDeleted
     val isEdited = transaction.isEdited
 
-    val isDark = isSystemInDarkTheme()
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val errorColor = MaterialTheme.colorScheme.error
-    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
-    val errorContainer = MaterialTheme.colorScheme.errorContainer
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-
-    val bubbleBgColor = remember(isDeleted, isCredit, isDark, isGlassActive, primaryColor, errorColor, surfaceVariant, errorContainer, primaryContainer) {
-        when {
-            isDeleted -> if (isDark) surfaceVariant.copy(alpha = 0.25f) else surfaceVariant.copy(alpha = 0.45f)
-            isCredit -> if (isDark) errorColor.copy(alpha = 0.12f) else if (isGlassActive) errorContainer.copy(alpha = 0.5f) else errorContainer.copy(alpha = 0.7f)
-            else -> if (isDark) primaryColor.copy(alpha = 0.12f) else if (isGlassActive) primaryContainer.copy(alpha = 0.5f) else primaryContainer.copy(alpha = 0.7f)
-        }
+    val bubbleBgColor = when {
+        isDeleted -> if (isDark) surfaceVariant.copy(alpha = 0.25f) else surfaceVariant.copy(alpha = 0.45f)
+        isCredit -> if (isDark) errorColor.copy(alpha = 0.12f) else if (isGlassActive) errorContainer.copy(alpha = 0.5f) else errorContainer.copy(alpha = 0.7f)
+        else -> if (isDark) primaryColor.copy(alpha = 0.12f) else if (isGlassActive) primaryContainer.copy(alpha = 0.5f) else primaryContainer.copy(alpha = 0.7f)
     }
 
-    val bubbleBorderColor = remember(isDeleted, isCredit, errorColor, primaryColor) {
-        when {
-            isDeleted -> Color.LightGray.copy(alpha = 0.35f)
-            isCredit -> errorColor.copy(alpha = 0.35f)
-            else -> primaryColor.copy(alpha = 0.35f)
-        }
+    val bubbleBorderColor = when {
+        isDeleted -> DeletedBubbleBorderColor
+        isCredit -> errorColor.copy(alpha = 0.35f)
+        else -> primaryColor.copy(alpha = 0.35f)
     }
 
-    val shape = remember(isCredit) {
-        RoundedCornerShape(
-            topStart = 16.dp,
-            topEnd = 16.dp,
-            bottomStart = if (isCredit) 16.dp else 4.dp,
-            bottomEnd = if (isCredit) 4.dp else 16.dp
-        )
-    }
+    val shape = if (isCredit) CreditBubbleShape else DebitBubbleShape
 
-    Card(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
+            .clip(shape)
+            .background(bubbleBgColor, shape)
+            .border(1.dp, bubbleBorderColor, shape)
             .combinedClickable(
                 onClick = onLongPress,
                 onLongClick = onLongPress
             )
+            .padding(12.dp)
             .testTag("transaction_item_${transaction.id}"),
-        colors = CardDefaults.cardColors(containerColor = bubbleBgColor),
-        shape = shape,
-        border = BorderStroke(1.dp, bubbleBorderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isDeleted) 0.dp else 1.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Top Row: Status / Type Label + Amount
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Top Row: Status / Type Label + Amount
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Left Label
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .background(
+                            color = when {
+                                isDeleted -> DeletedBubbleIconBg
+                                isCredit -> errorColor.copy(alpha = 0.18f)
+                                else -> primaryColor.copy(alpha = 0.18f)
+                            },
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .background(
-                                color = when {
-                                    isDeleted -> Color.Gray.copy(alpha = 0.2f)
-                                    isCredit -> errorColor.copy(alpha = 0.18f)
-                                    else -> primaryColor.copy(alpha = 0.18f)
-                                },
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                isDeleted -> Icons.Default.Block
-                                isCredit -> Icons.Default.ArrowUpward
-                                else -> Icons.Default.ArrowDownward
-                            },
-                            contentDescription = null,
-                            tint = when {
-                                isDeleted -> Color.Gray
-                                isCredit -> errorColor
-                                else -> primaryColor
-                            },
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-
-                    Text(
-                        text = when {
-                            isDeleted -> "DELETED (हटाया गया)"
-                            isCredit -> "YOU GAVE (आपने दिए)"
-                            else -> "YOU GOT (आपको मिले)"
+                    Icon(
+                        imageVector = when {
+                            isDeleted -> Icons.Default.Block
+                            isCredit -> Icons.Default.ArrowUpward
+                            else -> Icons.Default.ArrowDownward
                         },
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = when {
+                        contentDescription = null,
+                        tint = when {
                             isDeleted -> Color.Gray
                             isCredit -> errorColor
                             else -> primaryColor
-                        }
+                        },
+                        modifier = Modifier.size(14.dp)
                     )
                 }
 
-                // Amount
                 Text(
-                    text = "${if (isCredit) "-" else "+"} ₹$formattedAmount",
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp,
-                    textDecoration = if (isDeleted) TextDecoration.LineThrough else TextDecoration.None,
+                    text = when {
+                        isDeleted -> "DELETED (हटाया गया)"
+                        isCredit -> "YOU GAVE (आपने दिए)"
+                        else -> "YOU GOT (आपको मिले)"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
                     color = when {
                         isDeleted -> Color.Gray
                         isCredit -> errorColor
@@ -2401,106 +3469,115 @@ fun TransactionChatBubble(
                 )
             }
 
-            // Remarks / Notes description
-            if (transaction.remarks.isNotBlank()) {
-                Text(
-                    text = transaction.remarks,
-                    fontSize = 13.5.sp,
-                    color = if (isDeleted) Color.Gray else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            // Bottom metadata row
-            HorizontalDivider(
-                color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f),
-                thickness = 0.8.dp
+            Text(
+                text = "${if (isCredit) "-" else "+"} ₹$formattedAmount",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 18.sp,
+                style = TabularAmountStyle,
+                textDecoration = if (isDeleted) TextDecoration.LineThrough else TextDecoration.None,
+                color = when {
+                    isDeleted -> Color.Gray
+                    isCredit -> errorColor
+                    else -> primaryColor
+                }
             )
+        }
 
+        if (transaction.remarks.isNotBlank()) {
+            Text(
+                text = transaction.remarks,
+                fontSize = 13.5.sp,
+                color = if (isDeleted) Color.Gray else onSurfaceColor,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        HorizontalDivider(
+            color = if (isDark) BubbleDividerDark else BubbleDividerLight,
+            thickness = 0.8.dp
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Left: Time + Status Tags
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = timeStr,
-                        fontSize = 11.sp,
-                        color = okTextMuted
-                    )
+                Text(
+                    text = timeStr,
+                    fontSize = 11.sp,
+                    color = okTextMuted
+                )
 
-                    if (isEdited && !isDeleted) {
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xFFFFF8E1), RoundedCornerShape(4.dp))
-                                .border(0.5.dp, Color(0xFFFFB300), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                if (isEdited && !isDeleted) {
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFFFFF8E1), EditedBadgeShape)
+                            .border(0.5.dp, Color(0xFFFFB300), EditedBadgeShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = null,
-                                    tint = Color(0xFFF57F17),
-                                    modifier = Modifier.size(10.dp)
-                                )
-                                Text(
-                                    text = "Edited (सुधारा गया)",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF57F17)
-                                )
-                            }
-                        }
-                    }
-
-                    if (isDeleted) {
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xFFFFEBEE), RoundedCornerShape(4.dp))
-                                .border(0.5.dp, OkOrangeRed.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null,
+                                tint = Color(0xFFF57F17),
+                                modifier = Modifier.size(10.dp)
+                            )
                             Text(
-                                text = "Deleted Entry (खाते में नहीं)",
+                                text = "Edited (सुधारा गया)",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = OkOrangeRed
+                                color = Color(0xFFF57F17)
                             )
                         }
                     }
                 }
 
-                // Right: Hold for options indicator
-                Box(
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                        .border(0.5.dp, Color.Gray.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                if (isDeleted) {
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFFFFEBEE), EditedBadgeShape)
+                            .border(0.5.dp, OkOrangeRed.copy(alpha = 0.5f), EditedBadgeShape)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TouchApp,
-                            contentDescription = "Hold for options",
-                            tint = okTextMuted,
-                            modifier = Modifier.size(13.dp)
-                        )
                         Text(
-                            text = "Hold 👆",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = okTextMuted
+                            text = "Deleted Entry (खाते में नहीं)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = OkOrangeRed
                         )
                     }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .background(surfaceColor.copy(alpha = 0.6f), HoldBadgeShape)
+                    .border(0.5.dp, HoldBadgeBorderColor, HoldBadgeShape)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.TouchApp,
+                        contentDescription = "Hold for options",
+                        tint = okTextMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Hold 👆",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = okTextMuted
+                    )
                 }
             }
         }
@@ -3205,88 +4282,253 @@ fun AddCustomerDialog(
 fun AddTransactionDialog(
     isCredit: Boolean,
     customerName: String? = null,
+    currentDueBalance: Double = 0.0,
     onDismiss: () -> Unit,
     onSave: (amount: Double, remarks: String) -> Unit
 ) {
     var amountStr by remember { mutableStateOf("") }
     var remarks by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+    val view = LocalView.current
+    val isDark = isSystemInDarkTheme()
+    val accent = if (isCredit) AdvanceAccentRed else DueAccentGreen
+    val quickAmounts = remember { listOf(10, 20, 50, 100) }
+    val quickRemarks = remember(isCredit) {
+        if (isCredit) listOf("राशन", "उधार सामान", "नकद दिए", "बिल")
+        else listOf("कैश मिला", "UPI मिला", "बाकी चुकता", "एडवांस")
+    }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(150)
         focusRequester.requestFocus()
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            val titleText = if (customerName != null) {
-                if (isCredit) "YOU GAVE ₹ to $customerName (आपने दिए)" else "YOU GOT ₹ from $customerName (आपको मिले)"
-            } else {
-                if (isCredit) "YOU GAVE ₹ (आपने उधार दिए)" else "YOU GOT ₹ (आपको भुगतान मिला)"
-            }
-            Text(
-                text = titleText,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = if (isCredit) OkOrangeRed else OkGreenPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it },
-                    label = { Text("Amount in Rupees (राशि ₹)") },
-                    placeholder = { Text("0") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .testTag("tx_amount_input"),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = if (isCredit) OkOrangeRed else OkGreenPrimary
-                    )
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlass(
+                    shape = RoundedCornerShape(26.dp),
+                    surfaceColor = if (isDark) Color(0xF0111827) else Color(0xF8FFFFFF),
+                    highlightStart = Color.White.copy(alpha = if (isDark) 0.48f else 0.96f),
+                    highlightEnd = accent.copy(alpha = 0.22f),
+                    borderWidth = 1.2.dp,
+                    elevation = 0.dp
                 )
-
-                OutlinedTextField(
-                    value = remarks,
-                    onValueChange = { remarks = it },
-                    label = { Text("Remarks / Items (विवरण/सामान)") },
-                    placeholder = { Text("e.g. 2 kg Rice, Kirana bill") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("tx_remarks_input"),
-                    shape = RoundedCornerShape(8.dp)
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val amt = amountStr.toDoubleOrNull()
-                    if (amt != null && amt > 0) {
-                        onSave(amt, remarks)
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCredit) OkOrangeRed else OkGreenPrimary
-                ),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.testTag("save_tx_button")
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Premium Direction Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save Entry (दर्ज करें)")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(accent.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isCredit) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = if (isCredit) "आपने दिए (YOU GAVE)" else "आपको मिले (YOU GOT)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.5.sp,
+                            color = accent
+                        )
+                        if (!customerName.isNullOrBlank()) {
+                            Text(
+                                text = customerName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = okTextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = okTextMuted, modifier = Modifier.size(18.dp))
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = okTextMuted)
+
+            OutlinedTextField(
+                value = amountStr,
+                onValueChange = { amountStr = it },
+                label = { Text("Amount in Rupees (राशि ₹)") },
+                placeholder = { Text("0") },
+                prefix = {
+                    Text(
+                        text = "₹ ",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        color = accent
+                    )
+                },
+                textStyle = TextStyle(
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("tx_amount_input"),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = accent.copy(alpha = 0.35f)
+                )
+            )
+
+            // 1-Tap Quick Amount Chips (+₹10, +₹20, +₹50, +₹100 & Full Settle)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isCredit && currentDueBalance > 0) {
+                    val settleText = formatAmount(currentDueBalance)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(DueAccentGreen.copy(alpha = 0.14f))
+                            .border(0.8.dp, DueAccentGreen.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .clickable {
+                                try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                amountStr = if (currentDueBalance % 1.0 == 0.0) currentDueBalance.toLong().toString() else currentDueBalance.toString()
+                                if (remarks.isBlank()) remarks = "बाकी चुकता"
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "✓ Full ₹$settleText",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DueAccentGreen
+                        )
+                    }
+                }
+                quickAmounts.forEach { preset ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accent.copy(alpha = 0.10f))
+                            .border(0.8.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(999.dp))
+                            .clickable {
+                                try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                val currentVal = amountStr.toDoubleOrNull() ?: 0.0
+                                val updated = currentVal + preset
+                                amountStr = if (updated % 1.0 == 0.0) updated.toLong().toString() else updated.toString()
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "+₹$preset",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accent
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = remarks,
+                onValueChange = { remarks = it },
+                label = { Text("Remarks / Items (विवरण/सामान)") },
+                placeholder = { Text("e.g. 2 kg Rice, Kirana bill") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tx_remarks_input"),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            // 1-Tap Quick Remarks Pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickRemarks.forEach { tag ->
+                    val isSelected = remarks == tag
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isSelected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .border(
+                                0.7.dp,
+                                if (isSelected) accent.copy(alpha = 0.5f) else Color.Gray.copy(alpha = 0.25f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable {
+                                try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                remarks = tag
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = tag,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(0.75f)
+                ) {
+                    Text("Cancel", color = okTextMuted, fontWeight = FontWeight.SemiBold)
+                }
+                LiquidGlassButton(
+                    text = "Save Entry (दर्ज करें)",
+                    onClick = {
+                        val amt = amountStr.toDoubleOrNull()
+                        if (amt != null && amt > 0) {
+                            onSave(amt, remarks)
+                        }
+                    },
+                    accentColor = accent,
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .testTag("save_tx_button")
+                )
             }
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -3331,7 +4573,7 @@ fun WhatsAppCustomerProfileSheet(
             Surface(
                 shape = CircleShape,
                 color = getAvatarColor(customer.name),
-                shadowElevation = 4.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier.size(76.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -4332,7 +5574,7 @@ fun GooglePhotosAvatarDialog(
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = getAvatarColor(customer.name),
-                    shadowElevation = 8.dp,
+                    shadowElevation = 0.dp,
                     border = BorderStroke(3.dp, OkGreenPrimary.copy(alpha = 0.6f)),
                     modifier = Modifier.size(130.dp)
                 ) {
@@ -4414,9 +5656,19 @@ fun GooglePhotosAvatarDialog(
 fun SettingsDialog(
     viewModel: KhataViewModel,
     onDismiss: () -> Unit,
-    onOpenUpdateDialog: () -> Unit = {}
+    onOpenUpdateDialog: () -> Unit = {},
+    onOpenBackdropCatalog: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isDark = isSystemInDarkTheme()
+    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
+    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
+    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
+    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
+    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
+    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
     val isKitsuneTheme by viewModel.isKitsuneTheme.collectAsStateWithLifecycle()
     val isIosModeActive by viewModel.isIosModeActive.collectAsStateWithLifecycle()
     val is2070Theme by viewModel.is2070Theme.collectAsStateWithLifecycle()
@@ -4431,6 +5683,7 @@ fun SettingsDialog(
     val systemBlurAutoSync by viewModel.systemBlurAutoSync.collectAsStateWithLifecycle()
     val scrollGearSoundEnabled by viewModel.scrollGearSoundEnabled.collectAsStateWithLifecycle()
     val mass4xEngineActive by viewModel.mass4xEngineActive.collectAsStateWithLifecycle()
+    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
     val display90HzActive by viewModel.display90HzActive.collectAsStateWithLifecycle()
     val touch240HzActive by viewModel.touch240HzActive.collectAsStateWithLifecycle()
     val screenCraftBottomScrollBarActive by viewModel.screenCraftBottomScrollBarActive.collectAsStateWithLifecycle()
@@ -4495,7 +5748,7 @@ fun SettingsDialog(
                     .wrapContentHeight(),
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp,
+                shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.20f))
             ) {
                 Column(
@@ -4800,6 +6053,704 @@ fun SettingsDialog(
                                         fontWeight = FontWeight.Bold,
                                         color = if (securityPin.isNotEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else Color.White
                                     )
+                                }
+                            }
+                        }
+
+                        // 🖥️ FF PC MAX PERFORMANCE MODE (ZERO LAG, MAX 120Hz+ FPS, 1:1 INPUT)
+                        val pcSettingColor = Color(0xFF00E676)
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pc_mode_setting_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isPcModeActive) pcSettingColor.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (isPcModeActive) pcSettingColor.copy(alpha = 0.65f) else Color.Transparent
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isPcModeActive) pcSettingColor.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.DesktopWindows,
+                                                contentDescription = "PC Performance Mode",
+                                                tint = if (isPcModeActive) (if (isDark) pcSettingColor else Color(0xFF008943)) else okTextMuted,
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "FF PC Power Boost",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 14.sp,
+                                                color = if (isPcModeActive) (if (isDark) pcSettingColor else Color(0xFF008943)) else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(5.dp),
+                                                color = pcSettingColor.copy(alpha = 0.18f)
+                                            ) {
+                                                Text(
+                                                    text = "120Hz+ TURBO",
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (isDark) pcSettingColor else Color(0xFF008943),
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (isPcModeActive) "ON • Sustained CPU/GPU, Urgent Display Thread, 120Hz+ व 32x स्मूथ हाई-प्रेफरेंस" else "OFF • ऑन करने पर फुल हाई-प्रेफरेंस 120Hz+ स्मूथ परफॉर्मेंस बूस्ट",
+                                            fontSize = 11.sp,
+                                            color = okTextMuted
+                                        )
+                                    }
+                                }
+                                LiquidToggle(
+                                    checked = isPcModeActive,
+                                    onCheckedChange = { isChecked ->
+                                        viewModel.setPcModeActive(isChecked)
+                                        Toast.makeText(
+                                            context,
+                                            if (isChecked) "🚀 PC Power Mode ON • 120Hz+ High Preference!" else "PC Power Mode OFF",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    activeColor = if (isDark) pcSettingColor else Color(0xFF00A854),
+                                    modifier = Modifier.testTag("pc_mode_settings_toggle")
+                                )
+                            }
+                        }
+
+                        // ✨ ORIGINAL LIQUID GLASS (PREMIUM SETTING OPTION - INSTANT ON/OFF)
+                        val safePreset = GLASS_TINT_PRESETS[glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)]
+                        val customColorObj = Color(customColorArgb)
+                        val premiumGlassAccent = when {
+                            customColorEnabled -> customColorObj
+                            glassTintIndex == 0 -> Color(0xFF0EA5E9)
+                            else -> safePreset.color
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isGlassActive) {
+                                        Modifier.liquidGlassCached(
+                                            isDark = isDark,
+                                            shape = RoundedCornerShape(18.dp),
+                                            surfaceColor = null,
+                                            highlightStart = premiumGlassAccent.copy(alpha = 0.72f),
+                                            borderWidth = 1.3.dp,
+                                            specularIntensity = specularIntensity,
+                                            chromaticGlow = chromaticGlowEnabled,
+                                            tintColor = when {
+                                                customColorEnabled -> customColorObj
+                                                glassTintIndex > 0 -> safePreset.color
+                                                else -> Color(0xFF38BDF8)
+                                            }
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                                    }
+                                )
+                                .testTag("original_liquid_glass_setting_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val next = !isGlassActive
+                                            viewModel.setOriginalLiquidGlass(next)
+                                            Toast.makeText(
+                                                context,
+                                                if (next) "✨ Original Liquid Glass Premium ON!" else "Original Liquid Glass OFF",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isGlassActive) premiumGlassAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isGlassActive) premiumGlassAccent.copy(alpha = 0.6f) else Color.Transparent
+                                            ),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.WaterDrop,
+                                                    contentDescription = "Original Liquid Glass",
+                                                    tint = if (isGlassActive) premiumGlassAccent else okTextMuted,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Original Liquid Glass",
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 14.sp,
+                                                    color = if (isGlassActive) premiumGlassAccent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = premiumGlassAccent.copy(alpha = 0.18f)
+                                                ) {
+                                                    Text(
+                                                        text = "PREMIUM",
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = premiumGlassAccent,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = if (isGlassActive) "ON • ऑप्टिकल रिफ्रैक्शन, स्पेक्युलर रिम व डेप्थ सक्रिय" else "OFF • टैप करके प्रीमियम लिक्विड ग्लास चालू करें",
+                                                fontSize = 11.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                    }
+
+                                    LiquidToggle(
+                                        checked = isGlassActive,
+                                        onCheckedChange = { isChecked ->
+                                            viewModel.setOriginalLiquidGlass(isChecked)
+                                            Toast.makeText(
+                                                context,
+                                                if (isChecked) "✨ Original Liquid Glass Premium ON!" else "Original Liquid Glass OFF",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        activeColor = premiumGlassAccent,
+                                        modifier = Modifier.testTag("original_liquid_glass_toggle")
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = isGlassActive) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+
+                                        // Blur & Optical Depth
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "ग्लास फ्रॉस्ट डेप्थ (Glass Depth)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${glassBlurIntensity.toInt()}dp",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = premiumGlassAccent
+                                                )
+                                            }
+                                            LiquidSlider(
+                                                value = glassBlurIntensity,
+                                                onValueChange = { viewModel.setGlassBlurIntensity(it) },
+                                                valueRange = 8f..56f,
+                                                accentColor = premiumGlassAccent
+                                            )
+                                        }
+
+                                        // Specular Shine Intensity
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "स्पेक्युलर रिम शाइन (Specular Shine)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${(specularIntensity * 100).toInt()}%",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = premiumGlassAccent
+                                                )
+                                            }
+                                            LiquidSlider(
+                                                value = specularIntensity,
+                                                onValueChange = { viewModel.setSpecularIntensity(it) },
+                                                valueRange = 0.35f..1.0f,
+                                                accentColor = premiumGlassAccent
+                                            )
+                                        }
+
+                                        // Chromatic Prism Edge Toggle
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "क्रोमैटिक प्रिज्म रिम (Chromatic Edge)",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            LiquidToggle(
+                                                checked = chromaticGlowEnabled,
+                                                onCheckedChange = { viewModel.setChromaticGlowEnabled(it) },
+                                                activeColor = premiumGlassAccent,
+                                                modifier = Modifier.testTag("chromatic_glow_toggle")
+                                            )
+                                        }
+
+                                        // Quick Tint Chips + Custom + Backdrop Studio
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            GLASS_TINT_PRESETS.forEachIndexed { idx, preset ->
+                                                val isSelectedTint = !customColorEnabled && idx == glassTintIndex
+                                                val chipColor = if (idx == 0) Color(0xFF38BDF8) else preset.color
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = if (isSelectedTint) chipColor.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                                    border = BorderStroke(
+                                                        width = if (isSelectedTint) 1.5.dp else 0.8.dp,
+                                                        color = if (isSelectedTint) chipColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .clickable { viewModel.setGlassTintIndex(idx) }
+                                                        .testTag("glass_tint_chip_$idx")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .background(chipColor, CircleShape)
+                                                        )
+                                                        Text(
+                                                            text = preset.name,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = if (isSelectedTint) FontWeight.Bold else FontWeight.Medium,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (customColorEnabled) customColorObj.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                                border = BorderStroke(
+                                                    width = if (customColorEnabled) 1.5.dp else 0.8.dp,
+                                                    color = if (customColorEnabled) customColorObj else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                                ),
+                                                modifier = Modifier
+                                                    .clickable { viewModel.setCustomThemeColorEnabled(true) }
+                                                    .testTag("glass_tint_custom_chip")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .background(customColorObj, CircleShape)
+                                                    )
+                                                    Text(
+                                                        text = "Custom 🎨",
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = if (customColorEnabled) FontWeight.Bold else FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = onOpenBackdropCatalog,
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Studio", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 🎨 CUSTOM COLOUR OPTION (FULL HSV SPECTRUM + SWATCHES + LIVE THEME & GLASS TINT)
+                        val customSeedColor = Color(customColorArgb)
+                        val initialHsv = remember(customColorArgb) {
+                            FloatArray(3).also { android.graphics.Color.colorToHSV(customColorArgb, it) }
+                        }
+                        var hueState by remember(customColorArgb) { mutableFloatStateOf(initialHsv[0]) }
+                        var satState by remember(customColorArgb) { mutableFloatStateOf(initialHsv[1].coerceIn(0.20f, 1f)) }
+                        var valState by remember(customColorArgb) { mutableFloatStateOf(initialHsv[2].coerceIn(0.45f, 1f)) }
+                        val customHexString = remember(customColorArgb) {
+                            String.format("#%06X", 0xFFFFFF and customColorArgb)
+                        }
+                        val customSwatches = remember {
+                            listOf(
+                                0xFF0EA5E9.toInt(), // Sky Blue
+                                0xFF6366F1.toInt(), // Indigo
+                                0xFF10B981.toInt(), // Emerald
+                                0xFFEF4444.toInt(), // Crimson
+                                0xFFF59E0B.toInt(), // Amber Gold
+                                0xFFEC4899.toInt(), // Rose Pink
+                                0xFF8B5CF6.toInt(), // Royal Violet
+                                0xFF00C7BE.toInt(), // Neon Cyan
+                                0xFFFF5722.toInt(), // Flame Orange
+                                0xFF14B8A6.toInt()  // Mint Teal
+                            )
+                        }
+                        val rainbowBrush = remember {
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Red,
+                                    Color.Yellow,
+                                    Color.Green,
+                                    Color.Cyan,
+                                    Color.Blue,
+                                    Color.Magenta,
+                                    Color.Red
+                                )
+                            )
+                        }
+                        val settingsView = LocalView.current
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("custom_color_setting_card"),
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (customColorEnabled) customSeedColor.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            border = BorderStroke(
+                                1.2.dp,
+                                if (customColorEnabled) customSeedColor.copy(alpha = 0.65f) else Color.Transparent
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val next = !customColorEnabled
+                                            viewModel.setCustomThemeColorEnabled(next)
+                                            Toast.makeText(
+                                                context,
+                                                if (next) "🎨 Custom Colour ON ($customHexString)" else "Custom Colour OFF",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(customSeedColor)
+                                                .border(1.4.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Palette,
+                                                contentDescription = "Custom Colour",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Custom Colour (कस्टम कलर)",
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 14.sp,
+                                                    color = if (customColorEnabled) customSeedColor else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = customSeedColor.copy(alpha = 0.18f)
+                                                ) {
+                                                    Text(
+                                                        text = customHexString,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = customSeedColor,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = if (customColorEnabled) "ON • पूरा ऐप व ग्लास आपके चुने हुए कलर में" else "OFF • कोई भी मनपसंद कलर चुनें (App + Liquid Glass)",
+                                                fontSize = 11.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                    }
+
+                                    LiquidToggle(
+                                        checked = customColorEnabled,
+                                        onCheckedChange = { isChecked ->
+                                            viewModel.setCustomThemeColorEnabled(isChecked)
+                                            Toast.makeText(
+                                                context,
+                                                if (isChecked) "🎨 Custom Colour ON ($customHexString)" else "Custom Colour OFF",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        activeColor = customSeedColor,
+                                        modifier = Modifier.testTag("custom_color_toggle")
+                                    )
+                                }
+
+                                // Always show Swatches + Hue Slider so 1 tap picks & enables custom color immediately
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    customSwatches.forEachIndexed { idx, argb ->
+                                        val isPicked = customColorEnabled && customColorArgb == argb
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(argb))
+                                                .border(
+                                                    width = if (isPicked) 2.5.dp else 1.dp,
+                                                    color = if (isPicked) Color.White else Color.White.copy(alpha = 0.45f),
+                                                    shape = CircleShape
+                                                )
+                                                .clickable {
+                                                    try { settingsView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                                    viewModel.setCustomThemeColorArgb(argb)
+                                                }
+                                                .testTag("custom_color_swatch_$idx"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isPicked) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected colour",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Rainbow Hue Bar (Slide or tap anywhere for any color!)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "कलर स्पेक्ट्रम चुनें (Hue)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${hueState.toInt()}°",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = customSeedColor
+                                        )
+                                    }
+                                    var hueBarWidthPx by remember { mutableIntStateOf(1) }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(30.dp)
+                                            .onGloballyPositioned { hueBarWidthPx = it.size.width.coerceAtLeast(1) }
+                                            .pointerInput(Unit) {
+                                                detectTapGestures { offset ->
+                                                    val newHue = ((offset.x / hueBarWidthPx.toFloat()).coerceIn(0f, 1f)) * 360f
+                                                    hueState = newHue
+                                                    val newArgb = Color.hsv(newHue, satState, valState).toArgb()
+                                                    viewModel.setCustomThemeColorArgb(newArgb)
+                                                }
+                                            }
+                                            .pointerInput(Unit) {
+                                                detectHorizontalDragGestures { change, _ ->
+                                                    change.consume()
+                                                    val newHue = ((change.position.x / hueBarWidthPx.toFloat()).coerceIn(0f, 1f)) * 360f
+                                                    hueState = newHue
+                                                    val newArgb = Color.hsv(newHue, satState, valState).toArgb()
+                                                    viewModel.setCustomThemeColorArgb(newArgb)
+                                                }
+                                            }
+                                            .testTag("custom_color_hue_bar"),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(16.dp)
+                                                .clip(CircleShape)
+                                                .background(rainbowBrush)
+                                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                                        )
+                                        val density = LocalDensity.current
+                                        val thumbOffsetPx = ((hueState / 360f).coerceIn(0f, 1f) * (hueBarWidthPx - with(density) { 24.dp.toPx() })).coerceAtLeast(0f)
+                                        Box(
+                                            modifier = Modifier
+                                                .graphicsLayer { translationX = thumbOffsetPx }
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.hsv(hueState, satState, valState))
+                                                .border(2.5.dp, Color.White, CircleShape)
+                                        )
+                                    }
+                                }
+
+                                // Saturation & Brightness Sliders (expanded when enabled for clean layout)
+                                AnimatedVisibility(visible = customColorEnabled) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "गाढ़ापन (Saturation)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${(satState * 100).toInt()}%",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = customSeedColor
+                                                )
+                                            }
+                                            LiquidSlider(
+                                                value = satState,
+                                                onValueChange = { newSat ->
+                                                    satState = newSat
+                                                    viewModel.setCustomThemeColorArgb(Color.hsv(hueState, newSat, valState).toArgb())
+                                                },
+                                                valueRange = 0.20f..1.0f,
+                                                accentColor = customSeedColor
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "चमक (Brightness)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${(valState * 100).toInt()}%",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = customSeedColor
+                                                )
+                                            }
+                                            LiquidSlider(
+                                                value = valState,
+                                                onValueChange = { newVal ->
+                                                    valState = newVal
+                                                    viewModel.setCustomThemeColorArgb(Color.hsv(hueState, satState, newVal).toArgb())
+                                                },
+                                                valueRange = 0.45f..1.0f,
+                                                accentColor = customSeedColor
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5246,71 +7197,138 @@ fun SettingsDialog(
                                 )
                             }
                         }
-                    }
-
-                    // 7. 🪶 MASS 4X MOTION & 90HZ/240HZ ENGINE
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        ),
-                        border = BorderStroke(1.dp, if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.5f) else Color.Transparent)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        // 7. 🪶 MASS 4X MOTION & 90HZ/240HZ ENGINE
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            border = BorderStroke(1.dp, if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.5f) else Color.Transparent)
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(36.dp)
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Bolt,
-                                            contentDescription = null,
-                                            tint = if (mass4xEngineActive) OkGreenPrimary else okTextMuted,
-                                            modifier = Modifier.size(20.dp)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (mass4xEngineActive) OkGreenPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Bolt,
+                                                contentDescription = null,
+                                                tint = if (mass4xEngineActive) OkGreenPrimary else okTextMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "🪶 Mass 4x Motion & 90Hz/240Hz Engine",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = if (mass4xEngineActive) OkGreenPrimary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "4x भारी भौतिक इनर्शिया • 90Hz डिस्प्ले लॉक • 240Hz टच सैंपलिंग",
+                                            fontSize = 11.sp,
+                                            color = okTextMuted
                                         )
                                     }
                                 }
-                                Column {
-                                    Text(
-                                        text = "🪶 Mass 4x Motion & 90Hz/240Hz Engine",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        color = if (mass4xEngineActive) OkGreenPrimary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "4x भारी भौतिक इनर्शिया • 90Hz डिस्प्ले लॉक • 240Hz टच सैंपलिंग",
-                                        fontSize = 11.sp,
-                                        color = okTextMuted
-                                    )
-                                }
+                                Switch(
+                                    checked = mass4xEngineActive,
+                                    onCheckedChange = { isChecked ->
+                                        viewModel.setMass4xEngineActive(isChecked)
+                                        viewModel.setDisplay90HzActive(isChecked)
+                                        viewModel.setTouch240HzActive(isChecked)
+                                        Toast.makeText(
+                                            context,
+                                            if (isChecked) "🪶 Mass 4x & 90Hz/240Hz इंजन चालू!" else "मानक इनर्शिया मोड",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = OkGreenPrimary)
+                                )
                             }
-                            Switch(
-                                checked = mass4xEngineActive,
-                                onCheckedChange = { isChecked ->
-                                    viewModel.setMass4xEngineActive(isChecked)
-                                    viewModel.setDisplay90HzActive(isChecked)
-                                    viewModel.setTouch240HzActive(isChecked)
-                                    Toast.makeText(
-                                        context,
-                                        if (isChecked) "🪶 Mass 4x & 90Hz/240Hz इंजन चालू!" else "मानक इनर्शिया मोड",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = OkGreenPrimary)
-                            )
+                        }
+
+                        // 8. ⚡ MASS 32X HYPER SMOOTH & 120HZ/360HZ ENGINE (Right below Mass 4x)
+                        val mass32xAccent = Color(0xFF00B0FF)
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("mass_32x_setting_card"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (mass32xEngineActive) mass32xAccent.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            border = BorderStroke(1.dp, if (mass32xEngineActive) mass32xAccent.copy(alpha = 0.55f) else Color.Transparent)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (mass32xEngineActive) mass32xAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Speed,
+                                                contentDescription = "Mass 32x Engine",
+                                                tint = if (mass32xEngineActive) mass32xAccent else okTextMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "⚡ Mass 32x Hyper Smooth & 120Hz/360Hz Engine",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = if (mass32xEngineActive) mass32xAccent else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "32x अल्ट्रा-लिक्विड स्क्रोल ग्लाइड • 120Hz बूस्ट • ज़ीरो लैग",
+                                            fontSize = 11.sp,
+                                            color = okTextMuted
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = mass32xEngineActive,
+                                    onCheckedChange = { isChecked ->
+                                        viewModel.setMass32xEngineActive(isChecked)
+                                        Toast.makeText(
+                                            context,
+                                            if (isChecked) "⚡ Mass 32x Hyper Smooth 120Hz+ चालू!" else "Mass 32x बंद",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = mass32xAccent),
+                                    modifier = Modifier.testTag("mass_32x_switch")
+                                )
+                            }
                         }
                     }
 
@@ -5568,40 +7586,35 @@ fun AiInsightsDialog(
  * - Floating Liquid Glass Loupe Bubble with customer info & haptic ticks
  * - Mass 4x Spring Physics & Inertia Engine
  * - Real Frosted Glass Acrylic blur & Specular Refraction border
- * - 4 Tabs: Sabhi (सभी), Denge (देंगे), Lenge (लेंगे), Kishu Mask (🦊) + Center (+ ग्राहक) FAB
+ * - 4 Tabs: Sabhi (सभी), Denge (देंगे), Lenge (लेंगे), Backup (बैकअप) + Center (+ ग्राहक) FAB
  */
 @Composable
 fun MagiskLiquidGlassBottomBar(
     selectedFilter: KhataFilter,
     khataSummary: KhataSummary,
     isGlassActive: Boolean,
-    isKitsuneMaskActive: Boolean = false,
+    isBackupActive: Boolean = false,
     lazyListState: androidx.compose.foundation.lazy.LazyListState? = null,
     customerUiModels: List<CustomerUiModel> = emptyList(),
     mass4xEnabled: Boolean = true,
     screenCraftScrollBarEnabled: Boolean = true,
     tintIndex: Int = 0,
+    customTintOverride: Color? = null,
     specularIntensity: Float = 0.70f,
+    chromaticGlowEnabled: Boolean = true,
+    backdropState: GlassBackdropState? = null,
+    blurRadiusDp: Float = 20f,
     onFilterSelected: (KhataFilter) -> Unit,
     onAddCustomerClick: () -> Unit,
-    onKitsuneMaskClick: () -> Unit
+    onBackupClick: () -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
     val safeTint = tintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
-    val customTint = GLASS_TINT_PRESETS[safeTint].color
-
-    // Animated spring zoom for the bottom dock with Mass 4x physics
-    val dockSpringZoom by animateFloatAsState(
-        targetValue = if (selectedFilter != KhataFilter.ALL || isKitsuneMaskActive) 1.02f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = if (mass4xEnabled) 0.72f else 0.75f,
-            stiffness = if (mass4xEnabled) 300f else Spring.StiffnessMedium
-        ),
-        label = "dockSpringZoom"
-    )
+    val customTint = customTintOverride ?: GLASS_TINT_PRESETS[safeTint].color
+    val hasCustomOrPresetTint = customTintOverride != null || safeTint != 0
 
     val currentTabIndex = when {
-        isKitsuneMaskActive -> 4
+        isBackupActive -> 4
         selectedFilter == KhataFilter.ADVANCE -> 3
         selectedFilter == KhataFilter.DUE -> 1
         else -> 0
@@ -5620,15 +7633,16 @@ fun MagiskLiquidGlassBottomBar(
             activeHighlightColor = when (currentTabIndex) {
                 1 -> Color(0xFF34C759)
                 3 -> Color(0xFFFF3B30)
-                4 -> if (safeTint == 0) Color(0xFFFF9500) else customTint
-                else -> if (safeTint == 0) Color(0xFF007AFF) else customTint
+                4 -> if (!hasCustomOrPresetTint) Color(0xFF007AFF) else customTint
+                else -> if (!hasCustomOrPresetTint) Color(0xFF007AFF) else customTint
             },
+            isGlassActive = isGlassActive,
+            specularIntensity = specularIntensity,
+            chromaticGlow = chromaticGlowEnabled,
+            backdropState = backdropState,
+            blurRadiusDp = blurRadiusDp,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .graphicsLayer {
-                    scaleX = dockSpringZoom
-                    scaleY = dockSpringZoom
-                }
                 .testTag("magisk_liquid_bottom_bar")
         ) {
             // 1. Sabhi (All) Tab
@@ -5637,7 +7651,7 @@ fun MagiskLiquidGlassBottomBar(
                 icon = Icons.Default.ChatBubble,
                 badgeCount = (khataSummary.dueCustomerCount + khataSummary.advanceCustomerCount).coerceAtLeast(0),
                 isSelected = currentTabIndex == 0,
-                activeColor = if (safeTint == 0) Color(0xFF007AFF) else customTint,
+                activeColor = if (!hasCustomOrPresetTint) Color(0xFF007AFF) else customTint,
                 onClick = { onFilterSelected(KhataFilter.ALL) }
             )
 
@@ -5661,7 +7675,7 @@ fun MagiskLiquidGlassBottomBar(
             LiquidButton(
                 onClick = onAddCustomerClick,
                 isPrimary = true,
-                accentColor = if (safeTint == 0) Color(0xFF007AFF) else customTint,
+                accentColor = if (!hasCustomOrPresetTint) Color(0xFF007AFF) else customTint,
                 shape = RoundedCornerShape(20.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                 modifier = Modifier
@@ -5714,14 +7728,14 @@ fun MagiskLiquidGlassBottomBar(
                 }
             )
 
-            // 5. Kishu Backdrop Catalog Tab (Kyant0 Backdrop Catalog)
+            // 5. Backup & Restore Tab (moved from TopBar)
             LiquidBottomTab(
-                title = "Kishu 🪟",
-                icon = Icons.Default.Layers,
-                badgeText = if (isGlassActive) "FX" else null,
+                title = "बैकअप",
+                icon = Icons.Default.CloudSync,
                 isSelected = currentTabIndex == 4,
-                activeColor = if (safeTint == 0) Color(0xFF007AFF) else customTint,
-                onClick = onKitsuneMaskClick
+                activeColor = if (!hasCustomOrPresetTint) Color(0xFF007AFF) else customTint,
+                modifier = Modifier.testTag("backup_button"),
+                onClick = onBackupClick
             )
         }
     }
@@ -5749,6 +7763,7 @@ fun KitsuneMaskHubDialog(
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
     val mass4xEngineActive by viewModel.mass4xEngineActive.collectAsStateWithLifecycle()
+    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
     val display90HzActive by viewModel.display90HzActive.collectAsStateWithLifecycle()
     val touch240HzActive by viewModel.touch240HzActive.collectAsStateWithLifecycle()
     val scrollGearSoundEnabled by viewModel.scrollGearSoundEnabled.collectAsStateWithLifecycle()
@@ -5962,6 +7977,40 @@ fun KitsuneMaskHubDialog(
                             Toast.makeText(context, if (it) "🪶 Mass 4x इनर्शिया ऑन!" else "Mass 4x बंद", Toast.LENGTH_SHORT).show()
                         },
                         activeColor = Color(0xFF34C759)
+                    )
+                }
+
+                // 3b. Mass 32x Hyper Glide Engine Switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.03f))
+                        .border(0.7.dp, if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mass 32x Hyper Smooth",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = if (isDark) Color.White else Color(0xFF1C1C1E)
+                        )
+                        Text(
+                            text = "32x अल्ट्रा-लिक्विड ग्लाइड व 120Hz+ स्मूथनेस",
+                            fontSize = 10.5.sp,
+                            color = if (isDark) Color(0xFF8E8E93) else Color(0xFF636366)
+                        )
+                    }
+                    LiquidToggle(
+                        checked = mass32xEngineActive,
+                        onCheckedChange = {
+                            viewModel.setMass32xEngineActive(it)
+                            Toast.makeText(context, if (it) "⚡ Mass 32x Hyper Smooth ऑन!" else "Mass 32x बंद", Toast.LENGTH_SHORT).show()
+                        },
+                        activeColor = Color(0xFF00B0FF)
                     )
                 }
 
@@ -6439,7 +8488,7 @@ fun shareWhatsAppReport(
     }
 }
 
-fun shareOkCreditCardOnWhatsApp(
+suspend fun shareOkCreditCardOnWhatsApp(
     context: Context,
     customer: CustomerEntity,
     netBalance: Double,
@@ -6448,126 +8497,132 @@ fun shareOkCreditCardOnWhatsApp(
     shopkeeperPhotoPath: String
 ) {
     try {
-        val width = 1080
-        val height = 1350
-        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bitmap)
+        val cacheFile = withContext(Dispatchers.IO) {
+            val width = 1080
+            val height = 1350
+            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
 
-        canvas.drawColor(android.graphics.Color.parseColor("#F4F6F5"))
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            canvas.drawColor(android.graphics.Color.parseColor("#F4F6F5"))
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
-        // Top Header Banner
-        paint.color = android.graphics.Color.parseColor("#008955")
-        canvas.drawRect(0f, 0f, width.toFloat(), 340f, paint)
+            // Top Header Banner
+            paint.color = android.graphics.Color.parseColor("#008955")
+            canvas.drawRect(0f, 0f, width.toFloat(), 340f, paint)
 
-        // Shop Name
-        paint.color = android.graphics.Color.WHITE
-        paint.textSize = 52f
-        paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-        val displayShopName = if (shopName.isBlank()) "OkKhata Digital Store" else shopName
-        canvas.drawText(displayShopName, 60f, 130f, paint)
+            // Shop Name
+            paint.color = android.graphics.Color.WHITE
+            paint.textSize = 52f
+            paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            val displayShopName = if (shopName.isBlank()) "OkKhata Digital Store" else shopName
+            canvas.drawText(displayShopName, 60f, 130f, paint)
 
-        paint.textSize = 32f
-        paint.typeface = android.graphics.Typeface.DEFAULT
-        paint.color = android.graphics.Color.parseColor("#E0F2F1")
-        canvas.drawText("Verified OkCredit Ledger Statement", 60f, 190f, paint)
+            paint.textSize = 32f
+            paint.typeface = android.graphics.Typeface.DEFAULT
+            paint.color = android.graphics.Color.parseColor("#E0F2F1")
+            canvas.drawText("Verified OkCredit Ledger Statement", 60f, 190f, paint)
 
-        // Dukandar Photo
-        if (shopkeeperPhotoPath.isNotBlank()) {
-            val photoFile = java.io.File(shopkeeperPhotoPath)
-            if (photoFile.exists()) {
-                val ownerBmp = android.graphics.BitmapFactory.decodeFile(photoFile.absolutePath)
-                if (ownerBmp != null) {
-                    val scaled = android.graphics.Bitmap.createScaledBitmap(ownerBmp, 180, 180, true)
-                    val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.WHITE
+            // Dukandar Photo
+            if (shopkeeperPhotoPath.isNotBlank()) {
+                val photoFile = java.io.File(shopkeeperPhotoPath)
+                if (photoFile.exists()) {
+                    val ownerBmp = android.graphics.BitmapFactory.decodeFile(photoFile.absolutePath)
+                    if (ownerBmp != null) {
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(ownerBmp, 180, 180, true)
+                        val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.WHITE
+                        }
+                        canvas.drawCircle(880f, 160f, 96f, borderPaint)
+
+                        val path = android.graphics.Path().apply {
+                            addCircle(880f, 160f, 90f, android.graphics.Path.Direction.CW)
+                        }
+                        canvas.save()
+                        canvas.clipPath(path)
+                        canvas.drawBitmap(scaled, 790f, 70f, null)
+                        canvas.restore()
+                        if (scaled !== ownerBmp) scaled.recycle()
+                        ownerBmp.recycle()
                     }
-                    canvas.drawCircle(880f, 160f, 96f, borderPaint)
-
-                    val path = android.graphics.Path().apply {
-                        addCircle(880f, 160f, 90f, android.graphics.Path.Direction.CW)
-                    }
-                    canvas.save()
-                    canvas.clipPath(path)
-                    canvas.drawBitmap(scaled, 790f, 70f, null)
-                    canvas.restore()
                 }
             }
-        }
 
-        // White Card Box
-        paint.color = android.graphics.Color.WHITE
-        val cardRect = android.graphics.RectF(50f, 260f, (width - 50).toFloat(), 1180f)
-        canvas.drawRoundRect(cardRect, 32f, 32f, paint)
+            // White Card Box
+            paint.color = android.graphics.Color.WHITE
+            val cardRect = android.graphics.RectF(50f, 260f, (width - 50).toFloat(), 1180f)
+            canvas.drawRoundRect(cardRect, 32f, 32f, paint)
 
-        // Customer Info
-        paint.color = android.graphics.Color.parseColor("#1C1E1D")
-        paint.textSize = 48f
-        paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-        canvas.drawText(customer.name, 100f, 360f, paint)
+            // Customer Info
+            paint.color = android.graphics.Color.parseColor("#1C1E1D")
+            paint.textSize = 48f
+            paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            canvas.drawText(customer.name, 100f, 360f, paint)
 
-        paint.textSize = 32f
-        paint.color = android.graphics.Color.GRAY
-        val phoneStr = if (customer.phone.isBlank()) "Mobile: N/A" else "Mobile: ${customer.phone}"
-        canvas.drawText(phoneStr, 100f, 410f, paint)
+            paint.textSize = 32f
+            paint.color = android.graphics.Color.GRAY
+            val phoneStr = if (customer.phone.isBlank()) "Mobile: N/A" else "Mobile: ${customer.phone}"
+            canvas.drawText(phoneStr, 100f, 410f, paint)
 
-        // Divider
-        paint.color = android.graphics.Color.parseColor("#EEEEEE")
-        paint.strokeWidth = 3f
-        canvas.drawLine(100f, 450f, (width - 100).toFloat(), 450f, paint)
+            // Divider
+            paint.color = android.graphics.Color.parseColor("#EEEEEE")
+            paint.strokeWidth = 3f
+            canvas.drawLine(100f, 450f, (width - 100).toFloat(), 450f, paint)
 
-        // Balance Section
-        val isDue = netBalance > 0
-        val isAdvance = netBalance < 0
-        val balanceColor = if (isDue) android.graphics.Color.parseColor("#D32F2F") else if (isAdvance) android.graphics.Color.parseColor("#008955") else android.graphics.Color.DKGRAY
+            // Balance Section
+            val isDue = netBalance > 0
+            val isAdvance = netBalance < 0
+            val balanceColor = if (isDue) android.graphics.Color.parseColor("#D32F2F") else if (isAdvance) android.graphics.Color.parseColor("#008955") else android.graphics.Color.DKGRAY
 
-        paint.color = balanceColor
-        paint.textSize = 70f
-        paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-        val amtText = "₹${formatAmount(kotlin.math.abs(netBalance))}"
-        canvas.drawText(amtText, 100f, 550f, paint)
+            paint.color = balanceColor
+            paint.textSize = 70f
+            paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            val amtText = "₹${formatAmount(kotlin.math.abs(netBalance))}"
+            canvas.drawText(amtText, 100f, 550f, paint)
 
-        paint.textSize = 34f
-        val statusText = if (isDue) "Total Pending Balance (Aap Lenge)" else if (isAdvance) "Advance Balance (Aap Denge)" else "Account Settled (₹0 Balance)"
-        canvas.drawText(statusText, 100f, 605f, paint)
+            paint.textSize = 34f
+            val statusText = if (isDue) "Total Pending Balance (Aap Lenge)" else if (isAdvance) "Advance Balance (Aap Denge)" else "Account Settled (₹0 Balance)"
+            canvas.drawText(statusText, 100f, 605f, paint)
 
-        // UPI Box
-        if (upiId.isNotBlank() && isDue) {
-            paint.color = android.graphics.Color.parseColor("#E8F5E9")
-            val qrBox = android.graphics.RectF(100f, 660f, (width - 100).toFloat(), 950f)
-            canvas.drawRoundRect(qrBox, 24f, 24f, paint)
+            // UPI Box
+            if (upiId.isNotBlank() && isDue) {
+                paint.color = android.graphics.Color.parseColor("#E8F5E9")
+                val qrBox = android.graphics.RectF(100f, 660f, (width - 100).toFloat(), 950f)
+                canvas.drawRoundRect(qrBox, 24f, 24f, paint)
 
+                paint.color = android.graphics.Color.parseColor("#008955")
+                paint.textSize = 38f
+                paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                canvas.drawText("📲 Pay Online via UPI", 140f, 730f, paint)
+
+                paint.color = android.graphics.Color.BLACK
+                paint.textSize = 34f
+                paint.typeface = android.graphics.Typeface.MONOSPACE
+                canvas.drawText("UPI ID: $upiId", 140f, 790f, paint)
+
+                paint.color = android.graphics.Color.DKGRAY
+                paint.textSize = 28f
+                paint.typeface = android.graphics.Typeface.DEFAULT
+                canvas.drawText("Scan & pay using PhonePe, Google Pay or Paytm", 140f, 850f, paint)
+            }
+
+            // Date Footer
+            paint.color = android.graphics.Color.GRAY
+            paint.textSize = 30f
+            val dateStr = SimpleDateFormat("dd MMMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
+            canvas.drawText("Statement Date: $dateStr", 100f, 1120f, paint)
+
+            // App Branding
             paint.color = android.graphics.Color.parseColor("#008955")
             paint.textSize = 38f
             paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-            canvas.drawText("📲 Pay Online via UPI", 140f, 730f, paint)
+            canvas.drawText("OkKhata Smart Digital Ledger", 280f, 1260f, paint)
 
-            paint.color = android.graphics.Color.BLACK
-            paint.textSize = 34f
-            paint.typeface = android.graphics.Typeface.MONOSPACE
-            canvas.drawText("UPI ID: $upiId", 140f, 790f, paint)
-
-            paint.color = android.graphics.Color.DKGRAY
-            paint.textSize = 28f
-            paint.typeface = android.graphics.Typeface.DEFAULT
-            canvas.drawText("Scan & pay using PhonePe, Google Pay or Paytm", 140f, 850f, paint)
-        }
-
-        // Date Footer
-        paint.color = android.graphics.Color.GRAY
-        paint.textSize = 30f
-        val dateStr = SimpleDateFormat("dd MMMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
-        canvas.drawText("Statement Date: $dateStr", 100f, 1120f, paint)
-
-        // App Branding
-        paint.color = android.graphics.Color.parseColor("#008955")
-        paint.textSize = 38f
-        paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-        canvas.drawText("OkKhata Smart Digital Ledger", 280f, 1260f, paint)
-
-        val cacheFile = java.io.File(context.cacheDir, "okkhata_statement_card.png")
-        cacheFile.outputStream().use { out ->
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            val file = java.io.File(context.cacheDir, "okkhata_statement_card.png")
+            file.outputStream().use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, out)
+            }
+            bitmap.recycle()
+            file
         }
 
         val contentUri: Uri = androidx.core.content.FileProvider.getUriForFile(
@@ -6608,15 +8663,8 @@ fun shareOkCreditCardOnWhatsApp(
     }
 }
 
-private val FastAppThreadLocalCurrencyFormat = ThreadLocal.withInitial {
-    java.text.DecimalFormat("#,##,##0.##").apply {
-        maximumFractionDigits = 2
-        minimumFractionDigits = 0
-    }
-}
-
 fun formatAmount(amount: Double): String {
-    return FastAppThreadLocalCurrencyFormat.get()?.format(amount) ?: String.format(Locale.US, "%.2f", amount)
+    return com.example.viewmodel.fastFormatAmount(amount)
 }
 
 fun formatCompactAmount(amount: Double): String {
@@ -6625,7 +8673,7 @@ fun formatCompactAmount(amount: Double): String {
         absVal >= 10000000 -> String.format(Locale.getDefault(), "%.1fCr", amount / 10000000)
         absVal >= 100000 -> String.format(Locale.getDefault(), "%.1fL", amount / 100000)
         absVal >= 1000 -> String.format(Locale.getDefault(), "%.1fK", amount / 1000)
-        else -> FastAppThreadLocalCurrencyFormat.get()?.format(amount) ?: String.format(Locale.US, "%.2f", amount)
+        else -> com.example.viewmodel.fastFormatAmount(amount)
     }
 }
 
@@ -6657,6 +8705,9 @@ fun PinVerificationDialog(
     val dialogSubtitle = if (isSettingNewPin) "Choose a 4-digit PIN to secure your ledger actions." else subtitle
     var enteredPin by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val isDark = isSystemInDarkTheme()
+    val view = LocalView.current
+    val rippleState = rememberWaterRippleState()
 
     LaunchedEffect(enteredPin) {
         if (enteredPin.length == 4) {
@@ -6671,144 +8722,190 @@ fun PinVerificationDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .liquidGlassCached(
+                    isDark = isDark,
+                    shape = RoundedCornerShape(28.dp),
+                    surfaceColor = if (isDark) Color(0xF00F172A) else Color(0xF6FFFFFF),
+                    highlightStart = Color.White.copy(alpha = if (isDark) 0.50f else 0.96f),
+                    borderWidth = 1.2.dp
+                )
+                .waterRippleEffect(
+                    state = rippleState,
+                    rippleColor = if (errorMessage != null) AdvanceAccentRed else Color(0xFF38BDF8)
+                )
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = if (errorMessage != null) OkOrangeRed else OkGreenPrimary
-                )
-                Text(dialogTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-        },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(dialogSubtitle, fontSize = 12.sp, color = okTextMuted, textAlign = TextAlign.Center)
-
-                // 4 PIN Dots Indicator
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(vertical = 8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .liquidGlassCached(
+                            isDark = isDark,
+                            shape = CircleShape,
+                            surfaceColor = (if (errorMessage != null) AdvanceAccentRed else DueAccentGreen).copy(alpha = 0.16f),
+                            highlightStart = Color.White.copy(alpha = 0.65f),
+                            borderWidth = 1.dp
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    for (i in 0 until 4) {
-                        val isFilled = i < enteredPin.length
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        errorMessage != null -> OkOrangeRed
-                                        isFilled -> OkGreenPrimary
-                                        else -> MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                )
-                                .border(
-                                    1.5.dp,
-                                    if (errorMessage != null) OkOrangeRed else if (isFilled) OkGreenPrimary else Color.Gray.copy(alpha = 0.5f),
-                                    CircleShape
-                                )
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = null,
+                        tint = if (errorMessage != null) AdvanceAccentRed else DueAccentGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-
-                if (errorMessage != null) {
-                    Text(errorMessage!!, color = OkOrangeRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(dialogTitle, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                    Text(dialogSubtitle, fontSize = 11.5.sp, color = okTextMuted)
                 }
+            }
 
-                // Instant Zero-Lag Tactile Keypad
-                val digits = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("C", "0", "⌫")
-                )
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    digits.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            row.forEach { char ->
-                                Surface(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            when (char) {
-                                                "C" -> {
-                                                    enteredPin = ""
-                                                    errorMessage = null
-                                                }
-                                                "⌫" -> {
-                                                    if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
-                                                    errorMessage = null
-                                                }
-                                                else -> {
-                                                    if (enteredPin.length < 4) {
-                                                        errorMessage = null
-                                                        enteredPin += char
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    shape = CircleShape,
-                                    color = when (char) {
-                                        "C", "⌫" -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                        else -> MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                    tonalElevation = 2.dp
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = char,
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = when (char) {
-                                                "C" -> OkOrangeRed
-                                                "⌫" -> OkGreenPrimary
-                                                else -> MaterialTheme.colorScheme.onSurface
-                                            }
-                                        )
-                                    }
+            // 4 Glass PIN Dots Indicator
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                for (i in 0 until 4) {
+                    val isFilled = i < enteredPin.length
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    errorMessage != null -> AdvanceAccentRed
+                                    isFilled -> DueAccentGreen
+                                    else -> if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF94A3B8).copy(alpha = 0.25f)
                                 }
+                            )
+                            .border(
+                                1.2.dp,
+                                when {
+                                    errorMessage != null -> AdvanceAccentRed
+                                    isFilled -> DueAccentGreen
+                                    else -> Color.White.copy(alpha = if (isDark) 0.35f else 0.65f)
+                                },
+                                CircleShape
+                            )
+                    )
+                }
+            }
+
+            if (errorMessage != null) {
+                Text(errorMessage!!, color = AdvanceAccentRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            // Glass Layer 1.3.0 Tactile Keypad with separate accent tints for C / ⌫
+            val digits = listOf(
+                listOf("1", "2", "3"),
+                listOf("4", "5", "6"),
+                listOf("7", "8", "9"),
+                listOf("C", "0", "⌫")
+            )
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                digits.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        row.forEach { char ->
+                            val isClearKey = char == "C"
+                            val isBackspaceKey = char == "⌫"
+                            val keySurface = when {
+                                isClearKey -> AdvanceAccentRed.copy(alpha = if (isDark) 0.26f else 0.16f)
+                                isBackspaceKey -> Color(0xFF0EA5E9).copy(alpha = if (isDark) 0.26f else 0.16f)
+                                isDark -> Color(0x29FFFFFF)
+                                else -> Color(0xB8F1F5F9)
+                            }
+                            val keyHighlight = when {
+                                isClearKey -> AdvanceAccentRed.copy(alpha = 0.65f)
+                                isBackspaceKey -> Color(0xFF38BDF8).copy(alpha = 0.65f)
+                                else -> Color.White.copy(alpha = if (isDark) 0.55f else 0.92f)
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .liquidGlassCached(
+                                        isDark = isDark,
+                                        shape = CircleShape,
+                                        surfaceColor = keySurface,
+                                        highlightStart = keyHighlight,
+                                        borderWidth = 1.dp
+                                    )
+                                    .clickable {
+                                        try { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                                        rippleState.trigger(Offset.Unspecified)
+                                        when (char) {
+                                            "C" -> {
+                                                enteredPin = ""
+                                                errorMessage = null
+                                            }
+                                            "⌫" -> {
+                                                if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                                errorMessage = null
+                                            }
+                                            else -> {
+                                                if (enteredPin.length < 4) {
+                                                    errorMessage = null
+                                                    enteredPin += char
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = char,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isClearKey -> AdvanceAccentRed
+                                        isBackspaceKey -> Color(0xFF0EA5E9)
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (isSettingNewPin && enteredPin.length == 4) {
-                Button(
-                    onClick = { onVerified(enteredPin) },
-                    colors = ButtonDefaults.buttonColors(containerColor = OkGreenPrimary),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Save & Continue")
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = okTextMuted)
+                }
+                if (isSettingNewPin && enteredPin.length == 4) {
+                    Button(
+                        onClick = { onVerified(enteredPin) },
+                        colors = ButtonDefaults.buttonColors(containerColor = DueAccentGreen),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Save & Continue")
+                    }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = okTextMuted)
-            }
         }
-    )
+    }
 }
 
 fun sendSmsReport(

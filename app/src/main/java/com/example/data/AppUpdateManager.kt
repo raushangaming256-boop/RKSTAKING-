@@ -114,10 +114,12 @@ class AppUpdateManager(private val context: Context) {
 
     private var downloadJob: Job? = null
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val okHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     init {
         // Automatically ensure online update target is set to version 4.0
@@ -234,28 +236,32 @@ class AppUpdateManager(private val context: Context) {
         val serverUrl = getServerJsonUrl()
         try {
             val request = Request.Builder().url(serverUrl).build()
-            val response = okHttpClient.newCall(request).execute()
-            if (response.isSuccessful) {
-                val body = response.body?.string().orEmpty()
-                if (body.isNotEmpty()) {
-                    val json = JSONObject(body)
-                    val vName = json.optString("versionName", getTargetVersionName())
-                    val vCode = json.optInt("versionCode", getTargetVersionCode())
-                    val apk = json.optString("apkUrl", getTargetApkUrl())
-                    val notes = json.optString("changelog", getTargetChangelog())
-                    val size = json.optDouble("sizeMb", getTargetSizeMb())
+            okHttpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
+                    if (body.isNotEmpty()) {
+                        val json = JSONObject(body)
+                        val vName = json.optString("versionName", getTargetVersionName())
+                        val vCode = json.optInt("versionCode", getTargetVersionCode())
+                        val apk = json.optString("apkUrl", getTargetApkUrl())
+                        val notes = json.optString("changelog", getTargetChangelog())
+                        val size = json.optDouble("sizeMb", getTargetSizeMb())
+                        val mandatory = json.optBoolean("isMandatory", false)
 
-                    saveCustomUpdateConfig(serverUrl, vName, vCode, apk, notes, size)
-                    val info = _currentUpdateInfo.value ?: AppUpdateInfo(
-                        versionName = vName,
-                        versionCode = vCode,
-                        releaseNotes = notes,
-                        releaseDate = "Today",
-                        apkUrl = apk,
-                        apkSizeMb = size,
-                        isUpdateAvailable = vCode > currentVersionCode
-                    )
-                    return@withContext Result.success(info)
+                        saveCustomUpdateConfig(serverUrl, vName, vCode, apk, notes, size)
+                        val info = (_currentUpdateInfo.value ?: AppUpdateInfo(
+                            versionName = vName,
+                            versionCode = vCode,
+                            releaseNotes = notes,
+                            releaseDate = "Today",
+                            apkUrl = apk,
+                            apkSizeMb = size,
+                            isMandatory = mandatory,
+                            isUpdateAvailable = vCode > currentVersionCode || isVersionNewer(vName, currentVersionName)
+                        )).copy(isMandatory = mandatory)
+                        _currentUpdateInfo.value = info
+                        return@withContext Result.success(info)
+                    }
                 }
             }
         } catch (e: Exception) {

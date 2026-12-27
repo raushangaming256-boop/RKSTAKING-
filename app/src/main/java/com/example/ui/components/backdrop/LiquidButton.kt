@@ -115,13 +115,9 @@ fun LiquidButton(
                 scaleX = scale
                 scaleY = scale
                 alpha = if (enabled) 1f else 0.5f
+                this.shape = shape
+                this.clip = true
             }
-            .shadow(
-                elevation = if (isPrimary) 6.dp else 2.dp,
-                shape = shape,
-                spotColor = if (isPrimary) accentColor.copy(alpha = 0.45f) else Color(0x2A000000)
-            )
-            .clip(shape)
             .background(backgroundBrush)
             .border(width = 1.dp, brush = lensBorderBrush, shape = shape)
             .clickable(

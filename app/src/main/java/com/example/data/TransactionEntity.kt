@@ -10,7 +10,8 @@ import androidx.room.PrimaryKey
     tableName = "transactions",
     indices = [
         Index(value = ["customerId"]),
-        Index(value = ["timestamp"])
+        Index(value = ["timestamp"]),
+        Index(value = ["customerId", "isDeleted", "timestamp"])
     ]
 )
 data class TransactionEntity(

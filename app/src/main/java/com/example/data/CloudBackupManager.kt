@@ -156,11 +156,16 @@ class CloudBackupManager(private val context: Context, private val repository: K
             )
             
             val jsonString = payloadAdapter.toJson(payload)
-            val file = File(context.filesDir, "okkhata_auto_backup.json")
-            FileOutputStream(file).use { output ->
-                output.write(jsonString.toByteArray())
+            val tmpFile = File(context.filesDir, "okkhata_auto_backup.json.tmp")
+            val finalFile = File(context.filesDir, "okkhata_auto_backup.json")
+            tmpFile.bufferedWriter(Charsets.UTF_8, 16 * 1024).use { writer ->
+                writer.write(jsonString)
             }
-            
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+
             setLastBackupTimestamp(System.currentTimeMillis())
             android.util.Log.d("LocalBackup", "Automatic ledger backup completed successfully!")
             return@withContext true
