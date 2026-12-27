@@ -64,6 +64,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      applicationIdSuffix = ".smooth"
       isMinifyEnabled = false
       signingConfig = signingConfigs.getByName("debugConfig")
     }

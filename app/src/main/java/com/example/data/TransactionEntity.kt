@@ -11,6 +11,7 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["customerId"]),
         Index(value = ["timestamp"]),
+        Index(value = ["customerId", "timestamp"]),
         Index(value = ["customerId", "isDeleted", "timestamp"])
     ]
 )
