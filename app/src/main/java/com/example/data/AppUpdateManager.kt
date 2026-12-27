@@ -88,9 +88,9 @@ class AppUpdateManager(private val context: Context) {
         2
     }
 
-    // Default release APK URL (direct APK link or GitHub / server release)
-    private val defaultApkUrl = "https://github.com/google/ai-studio/releases/latest/download/OkKhata_Latest.apk"
-    private val defaultServerJsonUrl = "https://raw.githubusercontent.com/okkhata/updates/main/version.json"
+    // User's real GitHub repository for online updates (Releases + main/version.json)
+    private val defaultApkUrl = "https://github.com/raushangaming256-boop/RKSTAKING-/releases/latest/download/OkKhata_Latest.apk"
+    private val defaultServerJsonUrl = "https://raw.githubusercontent.com/raushangaming256-boop/RKSTAKING-/main/version.json"
 
     // Configuration keys stored in SharedPreferences
     private val KEY_SERVER_JSON_URL = "update_server_json_url"
@@ -122,10 +122,22 @@ class AppUpdateManager(private val context: Context) {
     }
 
     init {
-        // Automatically ensure online update target is set to version 4.0
+        // Migrate any old placeholder URLs automatically to the connected GitHub repository
+        val savedJsonUrl = prefs.getString(KEY_SERVER_JSON_URL, null)
+        val savedApkUrl = prefs.getString(KEY_TARGET_APK_URL, null)
+        val editor = prefs.edit()
+        var prefsChanged = false
+        if (savedJsonUrl.isNullOrBlank() || savedJsonUrl.contains("okkhata/updates")) {
+            editor.putString(KEY_SERVER_JSON_URL, defaultServerJsonUrl)
+            prefsChanged = true
+        }
+        if (savedApkUrl.isNullOrBlank() || savedApkUrl.contains("google/ai-studio")) {
+            editor.putString(KEY_TARGET_APK_URL, defaultApkUrl)
+            prefsChanged = true
+        }
         val savedVersion = prefs.getString(KEY_TARGET_VERSION_NAME, null)
         if (savedVersion == null || savedVersion == "1.2.0") {
-            prefs.edit()
+            editor
                 .putString(KEY_TARGET_VERSION_NAME, "4.0")
                 .putInt(KEY_TARGET_VERSION_CODE, 40)
                 .putString(
@@ -136,8 +148,9 @@ class AppUpdateManager(private val context: Context) {
                     "• Zero-lag instant customer search & offline ledger\n" +
                     "• Android 14 full storage & notification enhancements"
                 )
-                .apply()
+            prefsChanged = true
         }
+        if (prefsChanged) editor.apply()
         // Initial setup with latest available release target
         evaluateCurrentConfig()
     }
