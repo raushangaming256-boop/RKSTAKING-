@@ -240,6 +240,13 @@ class KhataViewModel(
     val screenCraftLiquidGlassActive = MutableStateFlow(prefs.getBoolean("screencraft_liquid_glass_active", true))
     val screenCraftBottomScrollBarActive = MutableStateFlow(prefs.getBoolean("screencraft_bottom_scrollbar_active", true))
 
+    // Animation Control Settings
+    val animationsEnabled = MutableStateFlow(prefs.getBoolean("animations_enabled", true))
+    val animationSpeedScale = MutableStateFlow(prefs.getFloat("animation_speed_scale", 1.0f))
+    val bookScrollAnimationEnabled = MutableStateFlow(prefs.getBoolean("book_scroll_animation_enabled", true))
+    val elasticBounceEnabled = MutableStateFlow(prefs.getBoolean("elastic_bounce_enabled", true))
+    val buttonSpringEnabled = MutableStateFlow(prefs.getBoolean("button_spring_enabled", true))
+
     // Online App Update Engine
     val appUpdateManager = AppUpdateManager(context)
     val updateStatus: StateFlow<UpdateStatus> = appUpdateManager.updateStatus
@@ -653,6 +660,32 @@ class KhataViewModel(
         } else {
             prefs.edit().putBoolean("mass_32x_engine_active", false).apply()
         }
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("animations_enabled", enabled).apply()
+        animationsEnabled.value = enabled
+    }
+
+    fun setAnimationSpeedScale(scale: Float) {
+        val clamped = scale.coerceIn(0.4f, 2.0f)
+        prefs.edit().putFloat("animation_speed_scale", clamped).apply()
+        animationSpeedScale.value = clamped
+    }
+
+    fun setBookScrollAnimationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("book_scroll_animation_enabled", enabled).apply()
+        bookScrollAnimationEnabled.value = enabled
+    }
+
+    fun setElasticBounceEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("elastic_bounce_enabled", enabled).apply()
+        elasticBounceEnabled.value = enabled
+    }
+
+    fun setButtonSpringEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("button_spring_enabled", enabled).apply()
+        buttonSpringEnabled.value = enabled
     }
 
     fun setDisplay90HzActive(enabled: Boolean) {

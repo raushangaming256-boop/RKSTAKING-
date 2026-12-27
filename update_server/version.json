@@ -2,7 +2,7 @@
   "versionName": "1.2",
   "versionCode": 3,
   "apkUrl": "https://github.com/raushangaming256-boop/RKSTAKING-/releases/latest/download/OkKhata_Latest.apk",
-  "changelog": "• New update released\n• Ultra-smooth zero-lag performance\n• Bug fixes and stability updates",
+  "changelog": "• New Animation Control panel in Settings\n• Master Animation ON/OFF & Speed control (0.5x / 1x / 1.5x)\n• Individual toggles for Book Scroll, Elastic Bounce & Button Spring\n• Ultra-smooth 0-lag performance improvements",
   "sizeMb": 16.8,
   "isMandatory": false
 }

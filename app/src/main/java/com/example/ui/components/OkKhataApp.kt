@@ -155,6 +155,8 @@ fun OkKhataApp(viewModel: KhataViewModel) {
 
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
     val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
@@ -242,27 +244,34 @@ fun OkKhataApp(viewModel: KhataViewModel) {
                             targetState = currentScreen,
                             label = "screen_transition",
                             transitionSpec = {
-                                val isEnteringDetail = targetState is AppScreen.CustomerDetail
-                                val duration = if (isPcModeActive) 130 else 190
-                                val iosEase = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
-                                if (isEnteringDetail) {
-                                    (slideInHorizontally(
-                                        initialOffsetX = { (it * 0.28f).toInt() },
-                                        animationSpec = tween(duration, easing = iosEase)
-                                    ) + fadeIn(animationSpec = tween(140, easing = LinearEasing))) togetherWith
-                                    (slideOutHorizontally(
-                                        targetOffsetX = { (-it * 0.10f).toInt() },
-                                        animationSpec = tween(duration, easing = iosEase)
-                                    ) + fadeOut(animationSpec = tween(120, easing = LinearEasing)))
+                                if (!animationsEnabled) {
+                                    EnterTransition.None togetherWith ExitTransition.None
                                 } else {
-                                    (slideInHorizontally(
-                                        initialOffsetX = { (-it * 0.10f).toInt() },
-                                        animationSpec = tween(duration, easing = iosEase)
-                                    ) + fadeIn(animationSpec = tween(140, easing = LinearEasing))) togetherWith
-                                    (slideOutHorizontally(
-                                        targetOffsetX = { (it * 0.28f).toInt() },
-                                        animationSpec = tween(duration, easing = iosEase)
-                                    ) + fadeOut(animationSpec = tween(120, easing = LinearEasing)))
+                                    val isEnteringDetail = targetState is AppScreen.CustomerDetail
+                                    val speedFactor = animationSpeedScale.coerceIn(0.5f, 1.8f)
+                                    val duration = ((if (isPcModeActive) 130 else 190) * speedFactor).toInt().coerceIn(50, 420)
+                                    val fadeInDur = (140 * speedFactor).toInt().coerceIn(40, 320)
+                                    val fadeOutDur = (120 * speedFactor).toInt().coerceIn(40, 280)
+                                    val iosEase = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+                                    if (isEnteringDetail) {
+                                        (slideInHorizontally(
+                                            initialOffsetX = { (it * 0.28f).toInt() },
+                                            animationSpec = tween(duration, easing = iosEase)
+                                        ) + fadeIn(animationSpec = tween(fadeInDur, easing = LinearEasing))) togetherWith
+                                        (slideOutHorizontally(
+                                            targetOffsetX = { (-it * 0.10f).toInt() },
+                                            animationSpec = tween(duration, easing = iosEase)
+                                        ) + fadeOut(animationSpec = tween(fadeOutDur, easing = LinearEasing)))
+                                    } else {
+                                        (slideInHorizontally(
+                                            initialOffsetX = { (-it * 0.10f).toInt() },
+                                            animationSpec = tween(duration, easing = iosEase)
+                                        ) + fadeIn(animationSpec = tween(fadeInDur, easing = LinearEasing))) togetherWith
+                                        (slideOutHorizontally(
+                                            targetOffsetX = { (it * 0.28f).toInt() },
+                                            animationSpec = tween(duration, easing = iosEase)
+                                        ) + fadeOut(animationSpec = tween(fadeOutDur, easing = LinearEasing)))
+                                    }
                                 }
                             }
                         ) { screen ->
@@ -457,6 +466,11 @@ private fun TopBarLedgerTitle(
 ) {
     val shopName by viewModel.shopName.collectAsStateWithLifecycle()
     val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
+    val springActive = animationsEnabled && buttonSpringEnabled
+    val speedFactor = animationSpeedScale.coerceIn(0.5f, 1.8f)
     val netBal = khataSummary.totalDue - khataSummary.totalAdvance
     val isNetPositive = netBal >= 0
     val balanceColor = if (isNetPositive) DueAccentGreen else AdvanceAccentRed
@@ -464,8 +478,8 @@ private fun TopBarLedgerTitle(
     val titleInteraction = remember { MutableInteractionSource() }
     val isTitlePressed by titleInteraction.collectIsPressedAsState()
     val titleScale by animateFloatAsState(
-        targetValue = if (isTitlePressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 540f),
+        targetValue = if (springActive && isTitlePressed) 0.96f else 1f,
+        animationSpec = if (springActive) spring(dampingRatio = 0.62f, stiffness = 540f / speedFactor) else snap(),
         label = "topBarTitleScale"
     )
 
@@ -585,6 +599,11 @@ private fun DashboardTopBar(
     val view = LocalView.current
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
+    val springActive = animationsEnabled && buttonSpringEnabled
+    val speedFactor = animationSpeedScale.coerceIn(0.5f, 1.8f)
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
     val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
@@ -630,7 +649,7 @@ private fun DashboardTopBar(
 
     val headerAnimProgress by animateFloatAsState(
         targetValue = if (isTopToolsExpanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (springActive) spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium / speedFactor) else snap(),
         label = "qsHeaderAnim"
     )
 
@@ -654,7 +673,7 @@ private fun DashboardTopBar(
         actions = {
             val toolsRotationAngle by animateFloatAsState(
                 targetValue = if (isTopToolsExpanded) 90f else 0f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+                animationSpec = if (springActive) spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium / speedFactor) else snap(),
                 label = "toolsRotation"
             )
 
@@ -664,24 +683,32 @@ private fun DashboardTopBar(
             ) {
                 AnimatedVisibility(
                     visible = isTopToolsExpanded,
-                    enter = fadeIn(animationSpec = tween(180)) +
-                        slideInVertically(
-                            initialOffsetY = { -it / 2 },
-                            animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMedium)
-                        ) +
-                        expandHorizontally(
-                            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-                            expandFrom = Alignment.End
-                        ),
-                    exit = fadeOut(animationSpec = tween(130)) +
-                        slideOutVertically(
-                            targetOffsetY = { -it / 2 },
-                            animationSpec = tween(140)
-                        ) +
-                        shrinkHorizontally(
-                            animationSpec = tween(140),
-                            shrinkTowards = Alignment.End
-                        )
+                    enter = if (!animationsEnabled) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween((180 * speedFactor).toInt().coerceIn(50, 360))) +
+                            slideInVertically(
+                                initialOffsetY = { -it / 2 },
+                                animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMedium / speedFactor)
+                            ) +
+                            expandHorizontally(
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium / speedFactor),
+                                expandFrom = Alignment.End
+                            )
+                    },
+                    exit = if (!animationsEnabled) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween((130 * speedFactor).toInt().coerceIn(40, 280))) +
+                            slideOutVertically(
+                                targetOffsetY = { -it / 2 },
+                                animationSpec = tween((140 * speedFactor).toInt().coerceIn(40, 300))
+                            ) +
+                            shrinkHorizontally(
+                                animationSpec = tween((140 * speedFactor).toInt().coerceIn(40, 300)),
+                                shrinkTowards = Alignment.End
+                            )
+                    }
                 ) {
                     Box(
                         modifier = Modifier
@@ -790,8 +817,8 @@ private fun DashboardTopBar(
                 val pcInteraction = remember { MutableInteractionSource() }
                 val isPcPressed by pcInteraction.collectIsPressedAsState()
                 val pcScale by animateFloatAsState(
-                    targetValue = if (isPcPressed) 0.88f else 1f,
-                    animationSpec = spring(dampingRatio = 0.52f, stiffness = 540f),
+                    targetValue = if (springActive && isPcPressed) 0.88f else 1f,
+                    animationSpec = if (springActive) spring(dampingRatio = 0.52f, stiffness = 540f / speedFactor) else snap(),
                     label = "pcBtnScale"
                 )
                 Box(
@@ -881,8 +908,8 @@ private fun DashboardTopBar(
                 val toolsInteraction = remember { MutableInteractionSource() }
                 val isToolsPressed by toolsInteraction.collectIsPressedAsState()
                 val toolsBtnScale by animateFloatAsState(
-                    targetValue = if (isToolsPressed) 0.88f else 1f,
-                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+                    targetValue = if (springActive && isToolsPressed) 0.88f else 1f,
+                    animationSpec = if (springActive) spring(dampingRatio = 0.56f, stiffness = 540f / speedFactor) else snap(),
                     label = "toolsBtnScale"
                 )
                 Box(
@@ -952,13 +979,13 @@ private fun DashboardTopBar(
                 val settingsInteraction = remember { MutableInteractionSource() }
                 val isSettingsPressed by settingsInteraction.collectIsPressedAsState()
                 val settingsBtnScale by animateFloatAsState(
-                    targetValue = if (isSettingsPressed) 0.88f else 1f,
-                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+                    targetValue = if (springActive && isSettingsPressed) 0.88f else 1f,
+                    animationSpec = if (springActive) spring(dampingRatio = 0.56f, stiffness = 540f / speedFactor) else snap(),
                     label = "settingsBtnScale"
                 )
                 val settingsGearRotation by animateFloatAsState(
-                    targetValue = if (isSettingsPressed) 42f else 0f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                    targetValue = if (springActive && isSettingsPressed) 42f else 0f,
+                    animationSpec = if (springActive) spring(dampingRatio = 0.65f, stiffness = 420f / speedFactor) else snap(),
                     label = "settingsGearRotation"
                 )
                 Box(
@@ -1468,6 +1495,11 @@ private fun StickyCustomerSearchHeader(
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
     val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
     val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
+    val springActive = animationsEnabled && buttonSpringEnabled
+    val speedFactor = animationSpeedScale.coerceIn(0.5f, 1.8f)
     val isSearchPinned by remember(lazyListState) {
         derivedStateOf { lazyListState.firstVisibleItemIndex > 0 }
     }
@@ -1477,29 +1509,29 @@ private fun StickyCustomerSearchHeader(
 
     val pinnedBgAlpha by animateFloatAsState(
         targetValue = if (isSearchPinned) 1f else 0f,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = if (animationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
         label = "searchPinnedBgAlpha"
     )
     val searchFocusScale by animateFloatAsState(
-        targetValue = if (isSearchFocused) 1.016f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+        targetValue = if (springActive && isSearchFocused) 1.016f else 1f,
+        animationSpec = if (springActive) spring(dampingRatio = 0.68f, stiffness = 460f / speedFactor) else snap(),
         label = "searchFocusScale"
     )
     val searchIconScale by animateFloatAsState(
-        targetValue = if (searchActive) 1.12f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f),
+        targetValue = if (springActive && searchActive) 1.12f else 1f,
+        animationSpec = if (springActive) spring(dampingRatio = 0.62f, stiffness = 480f / speedFactor) else snap(),
         label = "searchIconScale"
     )
     val sortRotation by animateFloatAsState(
         targetValue = if (isSortedByAmount) 0f else 180f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 440f),
+        animationSpec = if (springActive) spring(dampingRatio = 0.68f, stiffness = 440f / speedFactor) else snap(),
         label = "searchSortRotation"
     )
     val sortInteraction = remember { MutableInteractionSource() }
     val isSortPressed by sortInteraction.collectIsPressedAsState()
     val sortPressScale by animateFloatAsState(
-        targetValue = if (isSortPressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 540f),
+        targetValue = if (springActive && isSortPressed) 0.88f else 1f,
+        animationSpec = if (springActive) spring(dampingRatio = 0.56f, stiffness = 540f / speedFactor) else snap(),
         label = "searchSortPressScale"
     )
 
@@ -1513,7 +1545,7 @@ private fun StickyCustomerSearchHeader(
     val borderHighlightColor by animateColorAsState(
         targetValue = if (searchActive) telegramBlue.copy(alpha = if (isDark) 0.72f else 0.65f)
         else Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = if (animationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
         label = "searchBorderHighlight"
     )
 
@@ -1613,11 +1645,19 @@ private fun StickyCustomerSearchHeader(
 
                 AnimatedVisibility(
                     visible = searchQuery.isNotEmpty(),
-                    enter = fadeIn(tween(130)) + scaleIn(
-                        initialScale = 0.6f,
-                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f)
-                    ),
-                    exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.6f)
+                    enter = if (!animationsEnabled) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(tween((130 * speedFactor).toInt().coerceIn(40, 260))) + scaleIn(
+                            initialScale = 0.6f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f / speedFactor)
+                        )
+                    },
+                    exit = if (!animationsEnabled) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(tween((100 * speedFactor).toInt().coerceIn(40, 220))) + scaleOut(targetScale = 0.6f)
+                    }
                 ) {
                     IconButton(
                         onClick = {
@@ -1695,6 +1735,9 @@ fun DashboardContent(
     val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
     val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
+    val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val isDark = isSystemInDarkTheme()
     val primaryColor = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -1718,7 +1761,11 @@ fun DashboardContent(
             flingBehavior = iosFling,
             modifier = Modifier
                 .fillMaxSize()
-                .iosElasticRubberBand(enabled = true, mass32x = mass32xEngineActive, pcSnappy = isPcModeActive),
+                .iosElasticRubberBand(
+                    enabled = animationsEnabled && elasticBounceEnabled,
+                    mass32x = mass32xEngineActive,
+                    pcSnappy = isPcModeActive
+                ),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -1796,7 +1843,7 @@ fun DashboardContent(
                         modifier = Modifier.iosBookScrollAnimation(
                             lazyListState = lazyListState,
                             itemKey = uiModel.customer.id,
-                            enabled = true
+                            enabled = animationsEnabled && bookScrollAnimationEnabled
                         ),
                         isGlassActive = isGlassActive,
                         showAvatar = showCustomerAvatars,
@@ -2473,6 +2520,10 @@ fun CustomerDetailContent(
     val detailView = LocalView.current
     val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
+    val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
+    val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val showJumpLatestPill by remember {
         derivedStateOf { listState.canScrollForward }
     }
@@ -2511,7 +2562,11 @@ fun CustomerDetailContent(
             flingBehavior = detailIosFling,
             modifier = Modifier
                 .fillMaxSize()
-                .iosElasticRubberBand(enabled = true, mass32x = mass32xEngineActive, pcSnappy = isPcModeActive)
+                .iosElasticRubberBand(
+                    enabled = animationsEnabled && elasticBounceEnabled,
+                    mass32x = mass32xEngineActive,
+                    pcSnappy = isPcModeActive
+                )
                 .padding(horizontal = 14.dp)
                 .testTag("customer_transaction_lazy_column"),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2531,7 +2586,7 @@ fun CustomerDetailContent(
                         .iosBookScrollAnimation(
                             lazyListState = listState,
                             itemKey = "net_balance_card",
-                            enabled = true
+                            enabled = animationsEnabled && bookScrollAnimationEnabled
                         )
                         .padding(vertical = 4.dp)
                         .clip(headerCardShape)
@@ -2542,7 +2597,14 @@ fun CustomerDetailContent(
                 ) {
                         val animatedNetBalance by animateFloatAsState(
                             targetValue = netBalance.toFloat(),
-                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                            animationSpec = if (animationsEnabled) {
+                                tween(
+                                    durationMillis = (320 * animationSpeedScale.coerceIn(0.5f, 1.8f)).toInt().coerceIn(80, 600),
+                                    easing = FastOutSlowInEasing
+                                )
+                            } else {
+                                snap()
+                            },
                             label = "detailRollingBalance"
                         )
                         Text(
@@ -2850,7 +2912,7 @@ fun CustomerDetailContent(
                             modifier = Modifier.iosBookScrollAnimation(
                                 lazyListState = listState,
                                 itemKey = tx.id,
-                                enabled = true
+                                enabled = animationsEnabled && bookScrollAnimationEnabled
                             ),
                             isGlassActive = false,
                             isDark = isDark,
@@ -5687,6 +5749,11 @@ fun SettingsDialog(
     val display90HzActive by viewModel.display90HzActive.collectAsStateWithLifecycle()
     val touch240HzActive by viewModel.touch240HzActive.collectAsStateWithLifecycle()
     val screenCraftBottomScrollBarActive by viewModel.screenCraftBottomScrollBarActive.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
+    val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
+    val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
+    val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
 
     var tempShopName by remember(shopName) { mutableStateOf(shopName) }
     var tempUpiId by remember(upiId) { mutableStateOf(upiId) }
@@ -7328,6 +7395,247 @@ fun SettingsDialog(
                                     colors = SwitchDefaults.colors(checkedThumbColor = mass32xAccent),
                                     modifier = Modifier.testTag("mass_32x_switch")
                                 )
+                            }
+                        }
+
+                        // 9. ANIMATION CONTROL PANEL
+                        val animAccent = Color(0xFF7C4DFF)
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("animation_control_card"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (animationsEnabled) animAccent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (animationsEnabled) animAccent.copy(alpha = 0.50f) else Color.Transparent
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (animationsEnabled) animAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Animation,
+                                                    contentDescription = "Animation Control",
+                                                    tint = if (animationsEnabled) animAccent else okTextMuted,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        Column {
+                                            Text(
+                                                text = "एनिमेशन कंट्रोल (Animation Control)",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = if (animationsEnabled) animAccent else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "स्पीड, स्क्रोल और बटन स्प्रिंग अपने हिसाब से सेट करें",
+                                                fontSize = 11.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = animationsEnabled,
+                                        onCheckedChange = { isChecked ->
+                                            viewModel.setAnimationsEnabled(isChecked)
+                                            Toast.makeText(
+                                                context,
+                                                if (isChecked) "एनिमेशन चालू हो गए!" else "एनिमेशन बंद — अल्ट्रा-फास्ट मोड!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = animAccent),
+                                        modifier = Modifier.testTag("animations_master_switch")
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer { alpha = if (animationsEnabled) 1f else 0.45f },
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // Speed label + fine-tune slider
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "एनिमेशन स्पीड",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = String.format(Locale.US, "%.1fx", animationSpeedScale),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = animAccent
+                                        )
+                                    }
+
+                                    // Preset speed chips
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val presets = listOf(
+                                            Triple(0.5f, "0.5x तेज", "anim_speed_fast_chip"),
+                                            Triple(1.0f, "1.0x नॉर्मल", "anim_speed_normal_chip"),
+                                            Triple(1.5f, "1.5x स्मूद", "anim_speed_smooth_chip")
+                                        )
+                                        presets.forEach { (presetValue, presetLabel, tag) ->
+                                            val isSelected = kotlin.math.abs(animationSpeedScale - presetValue) < 0.08f
+                                            FilterChip(
+                                                selected = isSelected,
+                                                enabled = animationsEnabled,
+                                                onClick = { viewModel.setAnimationSpeedScale(presetValue) },
+                                                label = {
+                                                    Text(
+                                                        text = presetLabel,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        maxLines = 1
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag(tag),
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = animAccent.copy(alpha = 0.22f),
+                                                    selectedLabelColor = animAccent
+                                                )
+                                            )
+                                        }
+                                    }
+
+                                    Slider(
+                                        value = animationSpeedScale.coerceIn(0.5f, 1.8f),
+                                        onValueChange = { value ->
+                                            val rounded = (kotlin.math.round(value * 10f) / 10f)
+                                            viewModel.setAnimationSpeedScale(rounded)
+                                        },
+                                        valueRange = 0.5f..1.8f,
+                                        enabled = animationsEnabled,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = animAccent,
+                                            activeTrackColor = animAccent
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("animation_speed_slider")
+                                    )
+
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+
+                                    // Individual Effect Toggles
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "Book Scroll Effect",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "कार्ड और एंट्री स्क्रोल होने पर हल्का झुकाव",
+                                                fontSize = 10.5.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                        Switch(
+                                            checked = bookScrollAnimationEnabled,
+                                            enabled = animationsEnabled,
+                                            onCheckedChange = { viewModel.setBookScrollAnimationEnabled(it) },
+                                            colors = SwitchDefaults.colors(checkedThumbColor = animAccent),
+                                            modifier = Modifier.testTag("book_scroll_animation_switch")
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "Elastic Bounce Scroll",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "ऊपर-नीचे खिंचाव (Rubber-Band) इफेक्ट",
+                                                fontSize = 10.5.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                        Switch(
+                                            checked = elasticBounceEnabled,
+                                            enabled = animationsEnabled,
+                                            onCheckedChange = { viewModel.setElasticBounceEnabled(it) },
+                                            colors = SwitchDefaults.colors(checkedThumbColor = animAccent),
+                                            modifier = Modifier.testTag("elastic_bounce_switch")
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "Top Bar & Search Spring",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "बटन, सर्च बार और आइकन का स्प्रिंग बाउंस",
+                                                fontSize = 10.5.sp,
+                                                color = okTextMuted
+                                            )
+                                        }
+                                        Switch(
+                                            checked = buttonSpringEnabled,
+                                            enabled = animationsEnabled,
+                                            onCheckedChange = { viewModel.setButtonSpringEnabled(it) },
+                                            colors = SwitchDefaults.colors(checkedThumbColor = animAccent),
+                                            modifier = Modifier.testTag("button_spring_switch")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
