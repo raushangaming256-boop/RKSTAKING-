@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [CustomerEntity::class, TransactionEntity::class], version = 6, exportSchema = false)
+@Database(entities = [CustomerEntity::class, TransactionEntity::class], version = 7, exportSchema = false)
 abstract class KhataDatabase : RoomDatabase() {
     abstract fun khataDao(): KhataDao
 
@@ -19,6 +19,14 @@ abstract class KhataDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_transactions_customerId_isDeleted_timestamp ON transactions(customerId, isDeleted, timestamp)"
+                )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_transactions_customerId_timestamp ON transactions(customerId, timestamp)"
                 )
             }
         }
@@ -44,7 +52,7 @@ abstract class KhataDatabase : RoomDatabase() {
                     "khata_database"
                 )
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(FAST_SQLITE_CALLBACK)
                 .fallbackToDestructiveMigration()
                 .build()
