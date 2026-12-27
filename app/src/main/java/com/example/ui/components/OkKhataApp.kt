@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -1738,6 +1739,7 @@ fun DashboardContent(
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
+    val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
     val isDark = isSystemInDarkTheme()
     val primaryColor = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -1748,6 +1750,7 @@ fun DashboardContent(
         derivedStateOf { lazyListState.firstVisibleItemIndex >= 4 }
     }
     val iosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
+    val nativeFling = ScrollableDefaults.flingBehavior()
 
     Box(
         modifier = Modifier.fillMaxSize()
@@ -1758,11 +1761,11 @@ fun DashboardContent(
         CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = lazyListState,
-            flingBehavior = iosFling,
+            flingBehavior = if (zeroLagEngineActive) nativeFling else iosFling,
             modifier = Modifier
                 .fillMaxSize()
                 .iosElasticRubberBand(
-                    enabled = animationsEnabled && elasticBounceEnabled,
+                    enabled = !zeroLagEngineActive && animationsEnabled && elasticBounceEnabled,
                     mass32x = mass32xEngineActive,
                     pcSnappy = isPcModeActive
                 ),
@@ -1843,7 +1846,7 @@ fun DashboardContent(
                         modifier = Modifier.iosBookScrollAnimation(
                             lazyListState = lazyListState,
                             itemKey = uiModel.customer.id,
-                            enabled = animationsEnabled && bookScrollAnimationEnabled
+                            enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
                         ),
                         isGlassActive = isGlassActive,
                         showAvatar = showCustomerAvatars,
@@ -2524,6 +2527,7 @@ fun CustomerDetailContent(
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
+    val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
     val showJumpLatestPill by remember {
         derivedStateOf { listState.canScrollForward }
     }
@@ -2548,6 +2552,7 @@ fun CustomerDetailContent(
     }
 
     val detailIosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
+    val nativeFling = ScrollableDefaults.flingBehavior()
 
     Box(
         modifier = Modifier.fillMaxSize()
@@ -2556,14 +2561,14 @@ fun CustomerDetailContent(
             modifier = Modifier.fillMaxSize()
         ) {
         CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
-        // Chat Transaction List (Smooth iOS scroll & rubber-band overscroll)
+        // Use native fling in low-lag mode; optional custom scroll effects remain available otherwise.
         LazyColumn(
             state = listState,
-            flingBehavior = detailIosFling,
+            flingBehavior = if (zeroLagEngineActive) nativeFling else detailIosFling,
             modifier = Modifier
                 .fillMaxSize()
                 .iosElasticRubberBand(
-                    enabled = animationsEnabled && elasticBounceEnabled,
+                    enabled = !zeroLagEngineActive && animationsEnabled && elasticBounceEnabled,
                     mass32x = mass32xEngineActive,
                     pcSnappy = isPcModeActive
                 )
@@ -2586,7 +2591,7 @@ fun CustomerDetailContent(
                         .iosBookScrollAnimation(
                             lazyListState = listState,
                             itemKey = "net_balance_card",
-                            enabled = animationsEnabled && bookScrollAnimationEnabled
+                            enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
                         )
                         .padding(vertical = 4.dp)
                         .clip(headerCardShape)
@@ -2912,9 +2917,9 @@ fun CustomerDetailContent(
                             modifier = Modifier.iosBookScrollAnimation(
                                 lazyListState = listState,
                                 itemKey = tx.id,
-                                enabled = animationsEnabled && bookScrollAnimationEnabled
+                                enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
                             ),
-                            isGlassActive = false,
+                            isGlassActive = isGlassActive,
                             isDark = isDark,
                             primaryColor = primaryColor,
                             errorColor = errorColor,
@@ -3465,9 +3470,29 @@ fun TransactionChatBubble(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(shape)
-            .background(bubbleBgColor, shape)
-            .border(1.dp, bubbleBorderColor, shape)
+            .then(
+                if (isGlassActive) {
+                    Modifier.liquidGlassCached(
+                        isDark = isDark,
+                        shape = shape,
+                        surfaceColor = bubbleBgColor.copy(alpha = if (isDark) 0.32f else 0.60f),
+                        highlightStart = Color.White.copy(alpha = if (isDark) 0.52f else 0.88f),
+                        borderWidth = 1.dp,
+                        specularIntensity = 0.65f,
+                        chromaticGlow = true,
+                        tintColor = when {
+                            isDeleted -> surfaceVariant
+                            isCredit -> errorColor
+                            else -> primaryColor
+                        }
+                    )
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .background(bubbleBgColor, shape)
+                        .border(1.dp, bubbleBorderColor, shape)
+                }
+            )
             .combinedClickable(
                 onClick = onLongPress,
                 onLongClick = onLongPress

@@ -234,7 +234,7 @@ class KhataViewModel(
     val kitsuneSELinuxMode = MutableStateFlow(prefs.getString("kitsune_selinux_mode", "Enforcing") ?: "Enforcing")
     val kitsuneZygoteWarmupActive = MutableStateFlow(prefs.getBoolean("kitsune_zygote_warmup_active", true))
     val mass4xEngineActive = MutableStateFlow(prefs.getBoolean("mass_4x_engine_active", true))
-    val mass32xEngineActive = MutableStateFlow(prefs.getBoolean("mass_32x_engine_active", true))
+    val mass32xEngineActive = MutableStateFlow(prefs.getBoolean("mass_32x_engine_active", false))
     val display90HzActive = MutableStateFlow(prefs.getBoolean("display_90hz_active", true))
     val touch240HzActive = MutableStateFlow(prefs.getBoolean("touch_240hz_active", true))
     val screenCraftLiquidGlassActive = MutableStateFlow(prefs.getBoolean("screencraft_liquid_glass_active", true))
@@ -243,8 +243,8 @@ class KhataViewModel(
     // Animation Control Settings
     val animationsEnabled = MutableStateFlow(prefs.getBoolean("animations_enabled", true))
     val animationSpeedScale = MutableStateFlow(prefs.getFloat("animation_speed_scale", 1.0f))
-    val bookScrollAnimationEnabled = MutableStateFlow(prefs.getBoolean("book_scroll_animation_enabled", true))
-    val elasticBounceEnabled = MutableStateFlow(prefs.getBoolean("elastic_bounce_enabled", true))
+    val bookScrollAnimationEnabled = MutableStateFlow(prefs.getBoolean("book_scroll_animation_enabled", false))
+    val elasticBounceEnabled = MutableStateFlow(prefs.getBoolean("elastic_bounce_enabled", false))
     val buttonSpringEnabled = MutableStateFlow(prefs.getBoolean("button_spring_enabled", true))
 
     // Online App Update Engine
