@@ -1062,6 +1062,7 @@ private fun DashboardBottomBar(
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val khataSummary by viewModel.khataSummary.collectAsStateWithLifecycle()
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
     val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
@@ -1071,7 +1072,7 @@ private fun DashboardBottomBar(
     MagiskLiquidGlassBottomBar(
         selectedFilter = selectedFilter,
         khataSummary = khataSummary,
-        isGlassActive = isGlassActive,
+        isGlassActive = isGlassActive && !isPcModeActive,
         isBackupActive = isBackupActive,
         tintIndex = glassTintIndex,
         customTintOverride = if (customColorEnabled) Color(customColorArgb) else null,
@@ -1493,6 +1494,7 @@ private fun StickyCustomerSearchHeader(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isSortedByAmount by viewModel.isSortedByAmount.collectAsStateWithLifecycle()
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
     val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
@@ -1575,7 +1577,7 @@ private fun StickyCustomerSearchHeader(
                     scaleY = searchFocusScale
                 }
                 .then(
-                    if (isGlassActive) {
+                    if (isGlassActive && !isPcModeActive) {
                         Modifier.liquidGlass(
                             shape = RoundedCornerShape(24.dp),
                             surfaceColor = if (isDark) Color(0xC216202A) else Color(0xDCFFFFFF),
@@ -1685,13 +1687,23 @@ private fun StickyCustomerSearchHeader(
                             scaleX = sortPressScale
                             scaleY = sortPressScale
                         }
-                        .liquidGlass(
-                            shape = RoundedCornerShape(12.dp),
-                            surfaceColor = telegramBlue.copy(alpha = if (isDark) 0.24f else 0.16f),
-                            highlightStart = Color.White.copy(alpha = 0.45f),
-                            highlightEnd = telegramBlue.copy(alpha = 0.30f),
-                            borderWidth = 1.dp,
-                            elevation = 0.dp
+                        .then(
+                            if (isGlassActive && !isPcModeActive) {
+                                Modifier.liquidGlass(
+                                    shape = RoundedCornerShape(12.dp),
+                                    surfaceColor = telegramBlue.copy(alpha = if (isDark) 0.24f else 0.16f),
+                                    highlightStart = Color.White.copy(alpha = 0.45f),
+                                    highlightEnd = telegramBlue.copy(alpha = 0.30f),
+                                    borderWidth = 1.dp,
+                                    elevation = 0.dp
+                                )
+                            } else {
+                                Modifier
+                                    .background(
+                                        telegramBlue.copy(alpha = if (isDark) 0.20f else 0.12f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                            }
                         )
                         .clickable(
                             interactionSource = sortInteraction,
