@@ -6,12 +6,15 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+val previewPackageId = providers.gradleProperty("previewPackageId").orNull == "true"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
     applicationId = "com.aistudio.okkhata.zxlptq"
+    manifestPlaceholders["appLabel"] = "@string/app_name"
     minSdk = 24
     targetSdk = 36
     versionCode = 3
@@ -66,6 +69,10 @@ android {
     debug {
       isMinifyEnabled = false
       signingConfig = signingConfigs.getByName("debugConfig")
+      if (previewPackageId) {
+        applicationIdSuffix = ".smoothpreview"
+        manifestPlaceholders["appLabel"] = "OkKhata Smooth Preview"
+      }
     }
   }
 
