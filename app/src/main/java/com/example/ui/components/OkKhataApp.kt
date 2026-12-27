@@ -218,7 +218,7 @@ fun OkKhataApp(viewModel: KhataViewModel) {
             Box(
                 modifier = Modifier.fillMaxSize()
             ) {
-                if (isGlassActive) {
+                if (isGlassActive && !isPcModeActive) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1849,7 +1849,7 @@ fun DashboardContent(
                             itemKey = uiModel.customer.id,
                             enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                         ),
-                        isGlassActive = isGlassActive,
+                        isGlassActive = isGlassActive && !isPcModeActive,
                         showAvatar = showCustomerAvatars,
                         tintIndex = glassTintIndex,
                         customTintColor = if (customColorEnabled) Color(customColorArgb) else null,
@@ -2921,7 +2921,7 @@ fun CustomerDetailContent(
                                 itemKey = tx.id,
                                 enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                             ),
-                            isGlassActive = isGlassActive,
+                            isGlassActive = isGlassActive && !isPcModeActive,
                             isDark = isDark,
                             primaryColor = primaryColor,
                             errorColor = errorColor,
