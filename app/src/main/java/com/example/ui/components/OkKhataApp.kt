@@ -1740,6 +1740,7 @@ fun DashboardContent(
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
+    val lowLatencyScrollActive = zeroLagEngineActive || isPcModeActive
     val isDark = isSystemInDarkTheme()
     val primaryColor = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -1761,11 +1762,11 @@ fun DashboardContent(
         CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = lazyListState,
-            flingBehavior = if (zeroLagEngineActive) nativeFling else iosFling,
+            flingBehavior = if (lowLatencyScrollActive) nativeFling else iosFling,
             modifier = Modifier
                 .fillMaxSize()
                 .iosElasticRubberBand(
-                    enabled = !zeroLagEngineActive && animationsEnabled && elasticBounceEnabled,
+                    enabled = !lowLatencyScrollActive && animationsEnabled && elasticBounceEnabled,
                     mass32x = mass32xEngineActive,
                     pcSnappy = isPcModeActive
                 ),
@@ -1846,7 +1847,7 @@ fun DashboardContent(
                         modifier = Modifier.iosBookScrollAnimation(
                             lazyListState = lazyListState,
                             itemKey = uiModel.customer.id,
-                            enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
+                            enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                         ),
                         isGlassActive = isGlassActive,
                         showAvatar = showCustomerAvatars,
@@ -2528,6 +2529,7 @@ fun CustomerDetailContent(
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
+    val lowLatencyScrollActive = zeroLagEngineActive || isPcModeActive
     val showJumpLatestPill by remember {
         derivedStateOf { listState.canScrollForward }
     }
@@ -2564,11 +2566,11 @@ fun CustomerDetailContent(
         // Use native fling in low-lag mode; optional custom scroll effects remain available otherwise.
         LazyColumn(
             state = listState,
-            flingBehavior = if (zeroLagEngineActive) nativeFling else detailIosFling,
+            flingBehavior = if (lowLatencyScrollActive) nativeFling else detailIosFling,
             modifier = Modifier
                 .fillMaxSize()
                 .iosElasticRubberBand(
-                    enabled = !zeroLagEngineActive && animationsEnabled && elasticBounceEnabled,
+                    enabled = !lowLatencyScrollActive && animationsEnabled && elasticBounceEnabled,
                     mass32x = mass32xEngineActive,
                     pcSnappy = isPcModeActive
                 )
@@ -2591,7 +2593,7 @@ fun CustomerDetailContent(
                         .iosBookScrollAnimation(
                             lazyListState = listState,
                             itemKey = "net_balance_card",
-                            enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
+                            enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                         )
                         .padding(vertical = 4.dp)
                         .clip(headerCardShape)
@@ -2917,7 +2919,7 @@ fun CustomerDetailContent(
                             modifier = Modifier.iosBookScrollAnimation(
                                 lazyListState = listState,
                                 itemKey = tx.id,
-                                enabled = !zeroLagEngineActive && animationsEnabled && bookScrollAnimationEnabled
+                                enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
                             ),
                             isGlassActive = isGlassActive,
                             isDark = isDark,
@@ -6149,7 +6151,7 @@ fun SettingsDialog(
                             }
                         }
 
-                        // 🖥️ FF PC MAX PERFORMANCE MODE (ZERO LAG, MAX 120Hz+ FPS, 1:1 INPUT)
+                        // Requests low-latency scrolling and the fastest refresh rate the device allows.
                         val pcSettingColor = Color(0xFF00E676)
                         Card(
                             modifier = Modifier
@@ -6185,7 +6187,7 @@ fun SettingsDialog(
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Default.DesktopWindows,
-                                                contentDescription = "PC Performance Mode",
+                                                contentDescription = "Gaming Smooth Mode",
                                                 tint = if (isPcModeActive) (if (isDark) pcSettingColor else Color(0xFF008943)) else okTextMuted,
                                                 modifier = Modifier.size(21.dp)
                                             )
@@ -6197,7 +6199,7 @@ fun SettingsDialog(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = "FF PC Power Boost",
+                                                text = "Gaming Smooth Mode",
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 14.sp,
                                                 color = if (isPcModeActive) (if (isDark) pcSettingColor else Color(0xFF008943)) else MaterialTheme.colorScheme.onSurface
@@ -6207,7 +6209,7 @@ fun SettingsDialog(
                                                 color = pcSettingColor.copy(alpha = 0.18f)
                                             ) {
                                                 Text(
-                                                    text = "120Hz+ TURBO",
+                                                    text = "LOW LAG",
                                                     fontSize = 8.5.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = if (isDark) pcSettingColor else Color(0xFF008943),
@@ -6216,7 +6218,11 @@ fun SettingsDialog(
                                             }
                                         }
                                         Text(
-                                            text = if (isPcModeActive) "ON • Sustained CPU/GPU, Urgent Display Thread, 120Hz+ व 32x स्मूथ हाई-प्रेफरेंस" else "OFF • ऑन करने पर फुल हाई-प्रेफरेंस 120Hz+ स्मूथ परफॉर्मेंस बूस्ट",
+                                            text = if (isPcModeActive) {
+                                                "ON • Native smooth scrolling + highest refresh-rate request. Android may limit it for heat or battery."
+                                            } else {
+                                                "OFF • Enable smoother lists and request the fastest display refresh your phone allows."
+                                            },
                                             fontSize = 11.sp,
                                             color = okTextMuted
                                         )
@@ -6228,7 +6234,7 @@ fun SettingsDialog(
                                         viewModel.setPcModeActive(isChecked)
                                         Toast.makeText(
                                             context,
-                                            if (isChecked) "🚀 PC Power Mode ON • 120Hz+ High Preference!" else "PC Power Mode OFF",
+                                            if (isChecked) "Gaming Smooth Mode ON" else "Gaming Smooth Mode OFF",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     },
