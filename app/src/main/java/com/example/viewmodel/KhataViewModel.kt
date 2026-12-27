@@ -389,56 +389,8 @@ class KhataViewModel(
     }
 
     fun setPcModeActive(active: Boolean) {
+        prefs.edit().putBoolean("pc_mode_active", active).apply()
         isPcModeActive.value = active
-        if (active) {
-            prefs.edit()
-                .putBoolean("pc_mode_active", true)
-                .putBoolean("zero_lag_engine_active", true)
-                .putBoolean("cpu_gpu_turbo_mode", true)
-                .putBoolean("unity_60fps_active", true)
-                .putBoolean("display_90hz_active", true)
-                .putBoolean("touch_240hz_active", true)
-                .putBoolean("smooth_ui_enabled", true)
-                .putBoolean("kitsune_module_core_active", true)
-                .putBoolean("kitsune_module_frame_pacer_active", true)
-                .putBoolean("kitsune_module_sqlite_cache_active", true)
-                .putBoolean("chrome_compositor_4x_smooth", true)
-                .putBoolean("kitsune_zygote_warmup_active", true)
-                .putBoolean("mass_4x_engine_active", true)
-                .putBoolean("mass_32x_engine_active", true)
-                .putBoolean("android17_animation_active", true)
-                .putBoolean("google_photos_animation_active", true)
-                .putFloat("animation_duration", 120f)
-                .apply()
-            zeroLagEngineActive.value = true
-            cpuGpuTurboMode.value = true
-            isUnity60FpsActive.value = true
-            display90HzActive.value = true
-            touch240HzActive.value = true
-            smoothUiEnabled.value = true
-            kitsuneModuleCoreActive.value = true
-            kitsuneModuleFramePacerActive.value = true
-            kitsuneModuleSqliteCacheActive.value = true
-            chromeCompositor4xSmooth.value = true
-            kitsuneZygoteWarmupActive.value = true
-            mass4xEngineActive.value = true
-            mass32xEngineActive.value = true
-            isAndroid17Animation.value = true
-            isGooglePhotosAnimation.value = true
-            animationDuration.value = 120f
-            // Lightweight background SQLite warm-up (aggregates & customer list only — zero full-tx stall)
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    repository.customerLedgerAggregates.first()
-                    repository.allCustomers.first()
-                } catch (_: Exception) {
-                }
-            }
-        } else {
-            prefs.edit()
-                .putBoolean("pc_mode_active", false)
-                .apply()
-        }
     }
 
     fun setIosModeActive(active: Boolean) {

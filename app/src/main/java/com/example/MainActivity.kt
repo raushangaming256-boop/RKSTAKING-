@@ -29,9 +29,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Enable hardware acceleration and high refresh rate (90Hz / 120Hz) for zero-lag smooth scrolling
-        applyHighRefreshRate()
-
         val database = KhataDatabase.getDatabase(applicationContext)
         val repository = KhataRepository(database.khataDao())
         val backupManager = com.example.data.CloudBackupManager(applicationContext, repository)
@@ -45,6 +42,12 @@ class MainActivity : ComponentActivity() {
 
         // APatch-style System Blur detection & real-time sync with Android 12+ WindowManager
         setupSystemBlurSupport(viewModel)
+        pcPowerActive = viewModel.isPcModeActive.value
+        maxRefreshPreferred = pcPowerActive || viewModel.mass32xEngineActive.value
+        applyHighRefreshRate(
+            preferMaxRefreshRate = maxRefreshPreferred,
+            isPcPowerMode = pcPowerActive
+        )
 
         setContent {
             val isIosTheme by viewModel.isIosModeActive.collectAsStateWithLifecycle()
@@ -105,7 +108,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && (!highRefreshRateApplied || maxRefreshPreferred != lastAppliedMaxRefresh)) {
+        if (hasFocus && (
+                !highRefreshRateApplied ||
+                    maxRefreshPreferred != lastAppliedMaxRefresh ||
+                    pcPowerActive != lastAppliedPcPower
+            )
+        ) {
             applyHighRefreshRate(
                 preferMaxRefreshRate = maxRefreshPreferred,
                 isPcPowerMode = pcPowerActive
@@ -132,83 +140,33 @@ class MainActivity : ComponentActivity() {
         isPcPowerMode: Boolean = false
     ) {
         if (highRefreshRateApplied && preferMaxRefreshRate == lastAppliedMaxRefresh && isPcPowerMode == lastAppliedPcPower) return
-        try {
-            window.setFlags(
-                android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-            )
 
-            // Priority UI thread scheduling (without sustained mode throttling which lowers peak CPU/GPU clocks)
-            try {
-                android.os.Process.setThreadPriority(
-                    if (isPcPowerMode) android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
-                    else android.os.Process.THREAD_PRIORITY_DISPLAY
-                )
-            } catch (_: Throwable) { }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            window.setPreferMinimalPostProcessing(isPcPowerMode)
+        }
 
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                try {
-                    window.setSustainedPerformanceMode(false)
-                } catch (_: Throwable) { }
-            }
-
-            // Ultra-low latency touch & direct hardware rendering pipeline
-            window.decorView.isHovered = false
-            window.decorView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                window.isNavigationBarContrastEnforced = false
-                window.isStatusBarContrastEnforced = false
-            }
-
-            // 🚀 90Hz / 120Hz+ Max Display Refresh Rate Engine
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                val displayObj = try { display } catch (_: Exception) { null }
-                val modes = displayObj?.supportedModes
-                val targetMode = if (preferMaxRefreshRate) {
-                    modes?.maxWithOrNull(
-                        compareBy({ it.refreshRate }, { it.physicalWidth * it.physicalHeight })
-                    )
-                } else {
-                    modes?.filter { it.refreshRate in 88f..95f }?.firstOrNull()
-                        ?: modes?.filter { it.refreshRate >= 89f }?.minByOrNull { it.refreshRate }
-                        ?: modes?.maxByOrNull { it.refreshRate }
-                }
-                if (targetMode != null) {
-                    window.attributes = window.attributes.apply {
-                        preferredDisplayModeId = targetMode.modeId
-                        preferredRefreshRate = targetMode.refreshRate
-                    }
-                }
+        val targetMode = if (preferMaxRefreshRate) {
+            val modes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display?.supportedModes
             } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 @Suppress("DEPRECATION")
-                val modes = window.windowManager.defaultDisplay.supportedModes
-                val targetMode = if (preferMaxRefreshRate) {
-                    modes?.maxWithOrNull(
-                        compareBy({ it.refreshRate }, { it.physicalWidth * it.physicalHeight })
-                    )
-                } else {
-                    modes?.filter { it.refreshRate in 88f..95f }?.firstOrNull()
-                        ?: modes?.filter { it.refreshRate >= 89f }?.minByOrNull { it.refreshRate }
-                        ?: modes?.maxByOrNull { it.refreshRate }
-                }
-                if (targetMode != null) {
-                    window.attributes = window.attributes.apply {
-                        preferredDisplayModeId = targetMode.modeId
-                        preferredRefreshRate = targetMode.refreshRate
-                    }
-                } else {
-                    window.attributes = window.attributes.apply {
-                        preferredRefreshRate = if (preferMaxRefreshRate) 120f else 90f
-                    }
-                }
+                window.windowManager.defaultDisplay.supportedModes
+            } else {
+                null
             }
-            highRefreshRateApplied = true
-            lastAppliedMaxRefresh = preferMaxRefreshRate
-            lastAppliedPcPower = isPcPowerMode
-        } catch (_: Exception) { }
+            modes?.maxByOrNull { it.refreshRate }
+        } else {
+            null
+        }
+
+        window.attributes = window.attributes.apply {
+            preferredDisplayModeId = targetMode?.modeId ?: 0
+            preferredRefreshRate = targetMode?.refreshRate ?: 0f
+        }
+
+        highRefreshRateApplied = true
+        lastAppliedMaxRefresh = preferMaxRefreshRate
+        lastAppliedPcPower = isPcPowerMode
     }
 }
 
