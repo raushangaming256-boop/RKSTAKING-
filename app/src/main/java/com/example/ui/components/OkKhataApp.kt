@@ -133,8 +133,9 @@ fun OkKhataApp(viewModel: KhataViewModel) {
     val rootRippleState = rememberWaterRippleState()
 
     val lastTxEvent by viewModel.lastAddedTransactionEvent.collectAsStateWithLifecycle()
-    LaunchedEffect(lastTxEvent?.id, lastTxEvent?.timestamp) {
-        if (lastTxEvent != null) {
+    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
+    LaunchedEffect(lastTxEvent?.id, lastTxEvent?.timestamp, isPcModeActive) {
+        if (lastTxEvent != null && !isPcModeActive) {
             rootRippleState.trigger(Offset.Unspecified)
         }
     }
@@ -155,7 +156,6 @@ fun OkKhataApp(viewModel: KhataViewModel) {
     }
 
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
-    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
     val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
@@ -247,7 +247,7 @@ fun OkKhataApp(viewModel: KhataViewModel) {
                             targetState = currentScreen,
                             label = "screen_transition",
                             transitionSpec = {
-                                if (!animationsEnabled) {
+                                if (!animationsEnabled || isPcModeActive) {
                                     EnterTransition.None togetherWith ExitTransition.None
                                 } else {
                                     val isEnteringDetail = targetState is AppScreen.CustomerDetail
@@ -1503,7 +1503,8 @@ private fun StickyCustomerSearchHeader(
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
-    val springActive = animationsEnabled && buttonSpringEnabled
+    val searchAnimationsEnabled = animationsEnabled && !isPcModeActive
+    val springActive = searchAnimationsEnabled && buttonSpringEnabled
     val speedFactor = animationSpeedScale.coerceIn(0.5f, 1.8f)
     val isSearchPinned by remember(lazyListState) {
         derivedStateOf { lazyListState.firstVisibleItemIndex > 0 }
@@ -1514,7 +1515,7 @@ private fun StickyCustomerSearchHeader(
 
     val pinnedBgAlpha by animateFloatAsState(
         targetValue = if (isSearchPinned) 1f else 0f,
-        animationSpec = if (animationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
+        animationSpec = if (searchAnimationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
         label = "searchPinnedBgAlpha"
     )
     val searchFocusScale by animateFloatAsState(
@@ -1550,7 +1551,7 @@ private fun StickyCustomerSearchHeader(
     val borderHighlightColor by animateColorAsState(
         targetValue = if (searchActive) telegramBlue.copy(alpha = if (isDark) 0.72f else 0.65f)
         else Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
-        animationSpec = if (animationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
+        animationSpec = if (searchAnimationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
         label = "searchBorderHighlight"
     )
 
@@ -1650,7 +1651,7 @@ private fun StickyCustomerSearchHeader(
 
                 AnimatedVisibility(
                     visible = searchQuery.isNotEmpty(),
-                    enter = if (!animationsEnabled) {
+                    enter = if (!searchAnimationsEnabled) {
                         EnterTransition.None
                     } else {
                         fadeIn(tween((130 * speedFactor).toInt().coerceIn(40, 260))) + scaleIn(
@@ -1658,7 +1659,7 @@ private fun StickyCustomerSearchHeader(
                             animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f / speedFactor)
                         )
                     },
-                    exit = if (!animationsEnabled) {
+                    exit = if (!searchAnimationsEnabled) {
                         ExitTransition.None
                     } else {
                         fadeOut(tween((100 * speedFactor).toInt().coerceIn(40, 220))) + scaleOut(targetScale = 0.6f)
@@ -1785,12 +1786,12 @@ fun DashboardContent(
                     pcSnappy = isPcModeActive
                 ),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
+                start = if (isPcModeActive) 0.dp else 16.dp,
+                end = if (isPcModeActive) 0.dp else 16.dp,
                 top = topContentPadding + 8.dp,
                 bottom = 112.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(if (isPcModeActive) 6.dp else 10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isPcModeActive) 0.dp else 10.dp)
         ) {
             // 1. Isolated Sticky Search Bar (typing does not recompose list or parent scaffold)
             stickyHeader(key = "sticky_customer_search_header", contentType = "sticky_search_header") {
@@ -2486,7 +2487,6 @@ private fun FastCustomerItemCard(
         uiModel.netBalance < 0 -> AdvanceAccentRed
         else -> if (isDark) MutedDarkText else MutedLightText
     }
-    val cardBackground = if (isDark) DarkCardBg else LightCardBg
     val amountText = if (uiModel.netBalance == 0.0) "₹0" else "₹${uiModel.formattedBalance}"
     val balanceLabel = when {
         uiModel.netBalance > 0 -> "लेना है"
@@ -2497,14 +2497,21 @@ private fun FastCustomerItemCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(cardBackground, RoundedCornerShape(14.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .drawBehind {
+                drawLine(
+                    color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.06f),
+                    start = Offset(64.dp.toPx(), size.height - 1.dp.toPx()),
+                    end = Offset(size.width, size.height - 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            .padding(horizontal = 16.dp, vertical = 9.dp)
             .testTag("customer_item_${uiModel.customer.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2512,7 +2519,7 @@ private fun FastCustomerItemCard(
         if (showAvatar) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .background(uiModel.avatarBgColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
