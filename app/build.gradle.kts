@@ -7,6 +7,8 @@ plugins {
 }
 
 val previewPackageId = providers.gradleProperty("previewPackageId").orNull == "true"
+val appVersionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.2"
+val appVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull() ?: 3
 
 android {
   namespace = "com.example"
@@ -17,8 +19,8 @@ android {
     manifestPlaceholders["appLabel"] = "@string/app_name"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -46,7 +48,7 @@ android {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {

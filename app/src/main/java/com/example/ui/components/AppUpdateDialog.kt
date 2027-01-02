@@ -648,6 +648,7 @@ fun AppUpdateDialog(
                                     .fillMaxWidth()
                                     .height(48.dp)
                                     .testTag("start_fast_download_btn"),
+                                enabled = updateStatus !is UpdateStatus.Error && updateInfo?.isUpdateAvailable == true,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary
                                 ),

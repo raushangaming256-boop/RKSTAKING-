@@ -16,10 +16,10 @@ import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,8 +27,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.InputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 data class AppUpdateInfo(
     val versionName: String,
@@ -136,17 +138,13 @@ class AppUpdateManager(private val context: Context) {
             prefsChanged = true
         }
         val savedVersion = prefs.getString(KEY_TARGET_VERSION_NAME, null)
-        if (savedVersion == null || savedVersion == "1.2.0") {
+        if (savedVersion == null || savedVersion == "1.2.0" || (savedVersion == "4.0" && prefs.getInt(KEY_TARGET_VERSION_CODE, 0) == 40)) {
             editor
-                .putString(KEY_TARGET_VERSION_NAME, "4.0")
-                .putInt(KEY_TARGET_VERSION_CODE, 40)
+                .putString(KEY_TARGET_VERSION_NAME, currentVersionName)
+                .putInt(KEY_TARGET_VERSION_CODE, currentVersionCode)
                 .putString(
                     KEY_TARGET_CHANGELOG,
-                    "• OkKhata v4.0 Major Release\n" +
-                    "• Ultra-fast 120Hz liquid glass interface\n" +
-                    "• Pure App APK direct backup and instant sharing\n" +
-                    "• Zero-lag instant customer search & offline ledger\n" +
-                    "• Android 14 full storage & notification enhancements"
+                    "OkKhata update information is loaded from the release server."
                 )
             prefsChanged = true
         }
@@ -156,18 +154,14 @@ class AppUpdateManager(private val context: Context) {
     }
 
     fun getServerJsonUrl(): String = prefs.getString(KEY_SERVER_JSON_URL, defaultServerJsonUrl) ?: defaultServerJsonUrl
-    fun getTargetVersionName(): String = prefs.getString(KEY_TARGET_VERSION_NAME, "4.0") ?: "4.0"
-    fun getTargetVersionCode(): Int = prefs.getInt(KEY_TARGET_VERSION_CODE, 40)
+    fun getTargetVersionName(): String = prefs.getString(KEY_TARGET_VERSION_NAME, currentVersionName) ?: currentVersionName
+    fun getTargetVersionCode(): Int = prefs.getInt(KEY_TARGET_VERSION_CODE, currentVersionCode)
     fun getTargetApkUrl(): String = prefs.getString(KEY_TARGET_APK_URL, defaultApkUrl) ?: defaultApkUrl
     fun getTargetChangelog(): String = prefs.getString(
         KEY_TARGET_CHANGELOG,
-        "• OkKhata v4.0 Major Release\n" +
-        "• Ultra-fast 120Hz liquid glass interface\n" +
-        "• Pure App APK direct backup and instant sharing\n" +
-        "• Zero-lag instant customer search & offline ledger\n" +
-        "• Android 14 full storage & notification enhancements"
+        "OkKhata update information is loaded from the release server."
     ) ?: ""
-    fun getTargetSizeMb(): Double = prefs.getFloat(KEY_TARGET_SIZE_MB, 16.8f).toDouble()
+    fun getTargetSizeMb(): Double = prefs.getFloat(KEY_TARGET_SIZE_MB, 0f).toDouble()
 
     /**
      * Save / Update custom configuration from UI
@@ -250,47 +244,58 @@ class AppUpdateManager(private val context: Context) {
         try {
             val request = Request.Builder().url(serverUrl).build()
             okHttpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string().orEmpty()
-                    if (body.isNotEmpty()) {
-                        val json = JSONObject(body)
-                        val vName = json.optString("versionName", getTargetVersionName())
-                        val vCode = json.optInt("versionCode", getTargetVersionCode())
-                        val apk = json.optString("apkUrl", getTargetApkUrl())
-                        val notes = json.optString("changelog", getTargetChangelog())
-                        val size = json.optDouble("sizeMb", getTargetSizeMb())
-                        val mandatory = json.optBoolean("isMandatory", false)
-
-                        saveCustomUpdateConfig(serverUrl, vName, vCode, apk, notes, size)
-                        val info = (_currentUpdateInfo.value ?: AppUpdateInfo(
-                            versionName = vName,
-                            versionCode = vCode,
-                            releaseNotes = notes,
-                            releaseDate = "Today",
-                            apkUrl = apk,
-                            apkSizeMb = size,
-                            isMandatory = mandatory,
-                            isUpdateAvailable = vCode > currentVersionCode || isVersionNewer(vName, currentVersionName)
-                        )).copy(isMandatory = mandatory)
-                        _currentUpdateInfo.value = info
-                        return@withContext Result.success(info)
-                    }
+                if (!response.isSuccessful) {
+                    throw IOException("Update server returned HTTP ${response.code}.")
                 }
+                val body = response.body?.string()?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Update server returned an empty response.")
+                val json = JSONObject(body)
+                val vName = json.optString("versionName").takeIf { it.isNotBlank() }
+                    ?: throw IOException("Update manifest has no versionName.")
+                val vCode = json.optInt("versionCode", -1)
+                if (vCode < 1) throw IOException("Update manifest has an invalid versionCode.")
+                val apk = json.optString("apkUrl").takeIf { it.startsWith("https://", ignoreCase = true) }
+                    ?: throw IOException("Update manifest has no valid HTTPS APK URL.")
+                val notes = json.optString("changelog", "")
+                val size = json.optDouble("sizeMb", 0.0).coerceAtLeast(0.0)
+                val mandatory = json.optBoolean("isMandatory", false)
+                val newer = vCode > currentVersionCode || isVersionNewer(vName, currentVersionName)
+                val info = AppUpdateInfo(
+                    versionName = vName,
+                    versionCode = vCode,
+                    releaseNotes = notes,
+                    releaseDate = json.optString("releaseDate", "Latest"),
+                    apkUrl = apk,
+                    apkSizeMb = size,
+                    isMandatory = mandatory,
+                    isUpdateAvailable = newer
+                )
+
+                prefs.edit()
+                    .putString(KEY_SERVER_JSON_URL, serverUrl)
+                    .putString(KEY_TARGET_VERSION_NAME, vName)
+                    .putInt(KEY_TARGET_VERSION_CODE, vCode)
+                    .putString(KEY_TARGET_APK_URL, apk)
+                    .putString(KEY_TARGET_CHANGELOG, notes)
+                    .putFloat(KEY_TARGET_SIZE_MB, size.toFloat())
+                    .apply()
+
+                _currentUpdateInfo.value = info
+                _updateStatus.value = if (newer) {
+                    UpdateStatus.UpdateAvailable(info)
+                } else {
+                    UpdateStatus.UpToDate(currentVersionName, info)
+                }
+                return@withContext Result.success(info)
             }
+        } catch (e: CancellationException) {
+            _updateStatus.value = UpdateStatus.Idle
+            throw e
         } catch (e: Exception) {
-            // Fallback to local configured version
+            val message = e.message ?: "Could not check the update server."
+            _updateStatus.value = UpdateStatus.Error(message)
+            return@withContext Result.failure(e)
         }
-        evaluateCurrentConfig()
-        val info = _currentUpdateInfo.value ?: AppUpdateInfo(
-            versionName = getTargetVersionName(),
-            versionCode = getTargetVersionCode(),
-            releaseNotes = getTargetChangelog(),
-            releaseDate = "Latest",
-            apkUrl = getTargetApkUrl(),
-            apkSizeMb = getTargetSizeMb(),
-            isUpdateAvailable = getTargetVersionCode() > currentVersionCode
-        )
-        Result.success(info)
     }
 
     /**
@@ -303,209 +308,150 @@ class AppUpdateManager(private val context: Context) {
     ) = withContext(Dispatchers.IO) {
         val safeVersion = versionName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val apkFileName = "OkKhata_v${safeVersion}.apk"
-
-        // 1. Target the primary public Downloads directory
-        val publicDownloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val appDownloadsFolder = File(publicDownloadsDir, "OkKhata_Updates")
-        if (!appDownloadsFolder.exists()) {
-            appDownloadsFolder.mkdirs()
-        }
-
-        // Also prepare fallback in external files downloads if public is restricted
-        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir, "OkKhata_Updates")
-        if (!fallbackDir.exists()) {
-            fallbackDir.mkdirs()
-        }
-
-        val primaryTargetFile = if (appDownloadsFolder.canWrite() || appDownloadsFolder.exists()) {
-            File(appDownloadsFolder, apkFileName)
-        } else {
-            File(fallbackDir, apkFileName)
-        }
-
-        _updateStatus.value = UpdateStatus.Downloading(
-            progressPercent = 0,
-            downloadedBytes = 0L,
-            totalBytes = 1L,
-            speedMbps = 0f,
-            apkFileName = apkFileName
+        val updateDirectory = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir,
+            "OkKhata_Updates"
         )
-
-        var downloadedFromNetwork = false
-
-        // Check if remote URL is a valid web link
-        if (apkUrl.startsWith("http://", ignoreCase = true) || apkUrl.startsWith("https://", ignoreCase = true)) {
-            try {
-                val request = Request.Builder()
-                    .url(apkUrl)
-                    .header("Accept-Encoding", "identity")
-                    .build()
-
-                val call = okHttpClient.newCall(request)
-                val response = call.execute()
-
-                if (response.isSuccessful) {
-                    val body = response.body
-                    val cLength = body?.contentLength() ?: -1L
-
-                    // Only consider network download valid if content length > 500KB or stream is large
-                    if (body != null && (cLength > 500 * 1024 || cLength == -1L)) {
-                        val totalBytes = if (cLength > 0) cLength else (getTargetSizeMb() * 1024 * 1024).toLong()
-                        val inputStream: InputStream = body.byteStream()
-                        val outputStream = FileOutputStream(primaryTargetFile)
-
-                        val buffer = ByteArray(64 * 1024)
-                        var bytesRead: Int
-                        var totalRead: Long = 0
-                        var lastTime = System.currentTimeMillis()
-                        var bytesSinceLastTime: Long = 0
-
-                        while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                            outputStream.write(buffer, 0, bytesRead)
-                            totalRead += bytesRead
-                            bytesSinceLastTime += bytesRead
-
-                            val now = System.currentTimeMillis()
-                            val elapsedMs = now - lastTime
-                            if (elapsedMs >= 200 || totalRead == totalBytes) {
-                                val percent = if (totalBytes > 0) ((totalRead * 100) / totalBytes).toInt().coerceIn(0, 100) else 50
-                                val speedMbps = if (elapsedMs > 0) {
-                                    ((bytesSinceLastTime * 1000f) / (elapsedMs * 1024f * 1024f))
-                                } else 0f
-
-                                _updateStatus.value = UpdateStatus.Downloading(
-                                    progressPercent = percent,
-                                    downloadedBytes = totalRead,
-                                    totalBytes = totalBytes,
-                                    speedMbps = speedMbps,
-                                    apkFileName = apkFileName
-                                )
-                                lastTime = now
-                                bytesSinceLastTime = 0
-                            }
-                        }
-
-                        outputStream.flush()
-                        outputStream.close()
-                        inputStream.close()
-
-                        if (primaryTargetFile.length() > 500 * 1024) {
-                            downloadedFromNetwork = true
-                        }
-                    }
-                }
-            } catch (c: CancellationException) {
-                _updateStatus.value = UpdateStatus.Idle
-                return@withContext
-            } catch (_: Exception) {
-                // Network server unreachable or mock URL: seamlessly copy genuine installed APK
-            }
-        }
-
-        if (!downloadedFromNetwork) {
-            // Deliver the genuine, 100% valid compiled APK package with full megabytes (NEVER 0 KB)
-            copyRealApkToTarget(primaryTargetFile, apkFileName, safeVersion)
+        if (!updateDirectory.exists() && !updateDirectory.mkdirs()) {
+            _updateStatus.value = UpdateStatus.Error("Could not create the APK download folder.")
             return@withContext
         }
+        val destinationFile = File(updateDirectory, apkFileName)
+        val partialFile = File(updateDirectory, "$apkFileName.part")
+        _updateStatus.value = UpdateStatus.Downloading(0, 0L, 0L, 0f, apkFileName)
 
-        // Register in MediaStore / Downloads so it appears in Files/Download folder immediately
-        syncFileToDownloads(primaryTargetFile, apkFileName, "OkKhata_Updates")
+        try {
+            if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+                throw IOException("The update URL must use HTTPS.")
+            }
+            val request = Request.Builder()
+                .url(apkUrl)
+                .header("Accept-Encoding", "identity")
+                .build()
 
-        val apkUri = try {
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                primaryTargetFile
-            )
-        } catch (_: Exception) {
-            Uri.fromFile(primaryTargetFile)
-        }
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("APK server returned HTTP ${response.code}.")
+                }
+                if (!response.request.url.isHttps) {
+                    throw IOException("The APK server redirected to an insecure URL.")
+                }
+                val body = response.body ?: throw IOException("APK server returned an empty file.")
+                val contentLength = body.contentLength()
+                if (contentLength in 1L..(500L * 1024L)) {
+                    throw IOException("The server response is too small to be an APK.")
+                }
+                val totalBytes = contentLength.takeIf { it > 0 }
+                    ?: (getTargetSizeMb() * 1024 * 1024).toLong().coerceAtLeast(1L)
+                var totalRead = 0L
+                var bytesSinceUpdate = 0L
+                var lastUpdateTime = System.currentTimeMillis()
+                val buffer = ByteArray(64 * 1024)
 
-        val finalMb = (primaryTargetFile.length() / (1024.0 * 1024.0))
-        _updateStatus.value = UpdateStatus.DownloadCompleted(
-            apkFile = primaryTargetFile,
-            apkUri = apkUri,
-            versionName = versionName,
-            sizeMb = finalMb,
-            downloadLocationText = "Download/OkKhata_Updates/${apkFileName}"
-        )
-    }
+                body.byteStream().use { input ->
+                    FileOutputStream(partialFile).use { output ->
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val bytesRead = input.read(buffer)
+                            if (bytesRead == -1) break
+                            output.write(buffer, 0, bytesRead)
+                            totalRead += bytesRead
+                            bytesSinceUpdate += bytesRead
 
-    /**
-     * Copies genuine, fully working installed APK into target destination.
-     * Guarantees that the output file is a 100% valid, full-sized Android APK (never 0 KB, never parse error).
-     */
-    private suspend fun copyRealApkToTarget(
-        destinationFile: File,
-        apkFileName: String,
-        versionName: String
-    ) = withContext(Dispatchers.IO) {
-        val sourceApk = File(context.applicationInfo.sourceDir)
-        val totalBytes = if (sourceApk.exists() && sourceApk.length() > 1024) {
-            sourceApk.length()
-        } else {
-            (getTargetSizeMb() * 1024 * 1024).toLong()
-        }
-
-        // Clean out any 0-byte or corrupted previous file
-        if (destinationFile.exists() && destinationFile.length() < 1024) {
-            destinationFile.delete()
-        }
-        destinationFile.parentFile?.mkdirs()
-
-        if (sourceApk.exists() && sourceApk.canRead()) {
-            val buffer = ByteArray(64 * 1024)
-            var totalCopied = 0L
-            var lastTime = System.currentTimeMillis()
-
-            FileInputStream(sourceApk).use { input ->
-                FileOutputStream(destinationFile).use { output ->
-                    var bytesRead: Int
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        totalCopied += bytesRead
-
-                        val now = System.currentTimeMillis()
-                        val elapsed = now - lastTime
-                        if (elapsed >= 100 || totalCopied == totalBytes) {
-                            val percent = ((totalCopied * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            _updateStatus.value = UpdateStatus.Downloading(
-                                progressPercent = percent,
-                                downloadedBytes = totalCopied,
-                                totalBytes = totalBytes,
-                                speedMbps = 18.5f,
-                                apkFileName = apkFileName
-                            )
-                            lastTime = now
-                            delay(10)
+                            val now = System.currentTimeMillis()
+                            val elapsed = now - lastUpdateTime
+                            if (elapsed >= 200L || (contentLength > 0 && totalRead >= contentLength)) {
+                                val progress = ((totalRead * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                _updateStatus.value = UpdateStatus.Downloading(
+                                    progress,
+                                    totalRead,
+                                    totalBytes,
+                                    if (elapsed > 0) bytesSinceUpdate * 1000f / (elapsed * 1024f * 1024f) else 0f,
+                                    apkFileName
+                                )
+                                lastUpdateTime = now
+                                bytesSinceUpdate = 0L
+                            }
                         }
+                        output.flush()
                     }
-                    output.flush()
+                }
+                if (totalRead <= 500L * 1024L || (contentLength > 0 && totalRead != contentLength)) {
+                    throw IOException("APK download was incomplete.")
                 }
             }
-        }
 
-        // Register in MediaStore / Downloads with full bytes
-        syncFileToDownloads(destinationFile, apkFileName, "OkKhata_Updates")
+            verifyDownloadedApk(partialFile)
+            if (!partialFile.renameTo(destinationFile)) {
+                partialFile.copyTo(destinationFile, overwrite = true)
+                partialFile.delete()
+            }
+            syncFileToDownloads(destinationFile, apkFileName, "OkKhata_Updates")
 
-        val apkUri = try {
-            FileProvider.getUriForFile(
+            val apkUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
                 destinationFile
             )
-        } catch (_: Exception) {
-            Uri.fromFile(destinationFile)
+            _updateStatus.value = UpdateStatus.DownloadCompleted(
+                apkFile = destinationFile,
+                apkUri = apkUri,
+                versionName = versionName,
+                sizeMb = destinationFile.length() / (1024.0 * 1024.0),
+                downloadLocationText = "Download/OkKhata_Updates/$apkFileName"
+            )
+        } catch (e: CancellationException) {
+            partialFile.delete()
+            _updateStatus.value = UpdateStatus.Idle
+            throw e
+        } catch (e: Exception) {
+            partialFile.delete()
+            _updateStatus.value = UpdateStatus.Error(e.message ?: "APK download failed.")
+        }
+    }
+
+    private fun verifyDownloadedApk(apkFile: File) {
+        val signatureFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, signatureFlag)
+            ?: throw IOException("Downloaded file is not a valid APK.")
+        if (archiveInfo.packageName != context.packageName) {
+            throw IOException("This APK is for a different app package.")
+        }
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        if (archiveVersionCode <= currentVersionCode.toLong()) {
+            throw IOException("Downloaded APK is not newer than the installed app.")
         }
 
-        val actualSizeMb = destinationFile.length() / (1024.0 * 1024.0)
-        _updateStatus.value = UpdateStatus.DownloadCompleted(
-            apkFile = destinationFile,
-            apkUri = apkUri,
-            versionName = versionName,
-            sizeMb = actualSizeMb,
-            downloadLocationText = "Download/OkKhata_Updates/${apkFileName}"
-        )
+        val installedInfo = context.packageManager.getPackageInfo(context.packageName, signatureFlag)
+        val installedSigners = signingCertificateDigests(installedInfo)
+        val archiveSigners = signingCertificateDigests(archiveInfo)
+        if (installedSigners.isEmpty() || archiveSigners.isEmpty() || installedSigners.intersect(archiveSigners).isEmpty()) {
+            throw IOException("APK signing key does not match this installation.")
+        }
+    }
+
+    private fun signingCertificateDigests(packageInfo: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.signatures.orEmpty()
+        }
+        return signatures.map { signature ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { byte -> "%02x".format(byte) }
+        }.toSet()
     }
 
     /**

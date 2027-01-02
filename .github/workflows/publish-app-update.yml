@@ -1,0 +1,121 @@
+name: Publish OkKhata app update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: New public app version name (for example 1.3)
+        required: true
+        type: string
+      version_code:
+        description: Integer greater than the currently published version code
+        required: true
+        type: number
+      changelog:
+        description: Release notes shown in the app
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-okkhata-update
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Validate release version and signing secrets
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          case "$VERSION_CODE" in
+            ''|*[!0-9]*) echo "Version code must be a positive integer."; exit 1 ;;
+          esac
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            echo "Version code must be positive."
+            exit 1
+          fi
+          CURRENT_VERSION_CODE=$(jq -er '.versionCode | numbers' version.json)
+          if [ "$VERSION_CODE" -le "$CURRENT_VERSION_CODE" ]; then
+            echo "Version code must be greater than $CURRENT_VERSION_CODE."
+            exit 1
+          fi
+          if [ -z "$VERSION_NAME" ] || [ -z "$RELEASE_KEYSTORE_BASE64" ] ||
+             [ -z "$RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$RELEASE_KEY_PASSWORD" ] ||
+             [ -z "$RELEASE_KEY_ALIAS" ]; then
+            echo "Set RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_PASSWORD, and RELEASE_KEY_ALIAS in repository Actions secrets."
+            exit 1
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Restore release signing key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/okkhata-release.jks"
+          test -s "$RUNNER_TEMP/okkhata-release.jks"
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/okkhata-release.jks
+          STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease \
+            "-PreleaseVersionName=$VERSION_NAME" \
+            "-PreleaseVersionCode=$VERSION_CODE"
+          cp app/build/outputs/apk/release/app-release.apk OkKhata_Latest.apk
+
+      - name: Publish signed APK release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: okkhata-v${{ inputs.version_code }}
+          name: OkKhata v${{ inputs.version_name }}
+          body: ${{ inputs.changelog }}
+          target_commitish: main
+          files: OkKhata_Latest.apk
+          make_latest: true
+
+      - name: Publish update manifest
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          CHANGELOG: ${{ inputs.changelog }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          APK_SIZE_MB=$(awk -v bytes="$(stat -c '%s' OkKhata_Latest.apk)" 'BEGIN { printf "%.1f", bytes / 1048576 }')
+          jq -n \
+            --arg versionName "$VERSION_NAME" \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg apkUrl "https://github.com/$REPOSITORY/releases/latest/download/OkKhata_Latest.apk" \
+            --arg changelog "$CHANGELOG" \
+            --argjson sizeMb "$APK_SIZE_MB" \
+            '{versionName:$versionName,versionCode:$versionCode,apkUrl:$apkUrl,changelog:$changelog,sizeMb:$sizeMb,isMandatory:false}' \
+            > version.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          git commit -m "chore: publish OkKhata update v$VERSION_NAME"
+          git push origin main
