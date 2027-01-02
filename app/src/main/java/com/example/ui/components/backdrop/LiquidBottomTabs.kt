@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,10 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val DockOuterShape = RoundedCornerShape(30.dp)
-private val DockPillShape = RoundedCornerShape(22.dp)
-private val DockTabClipShape = RoundedCornerShape(20.dp)
-private val DockBadgeRectShape = RoundedCornerShape(4.dp)
+private val DockOuterShape = CutCornerShape(topStart = 20.dp, bottomEnd = 20.dp, topEnd = 6.dp, bottomStart = 6.dp)
+private val DockPillShape = CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp, topEnd = 4.dp, bottomStart = 4.dp)
+private val DockTabClipShape = CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp, topEnd = 4.dp, bottomStart = 4.dp)
+private val DockBadgeRectShape = RoundedCornerShape(3.dp)
 
 /**
  * Backdrop Catalog: LiquidBottomTabs
@@ -116,8 +117,12 @@ fun LiquidBottomTabs(
                 } else {
                     Modifier
                         .clip(DockOuterShape)
-                        .background(if (isDark) Color(0xFF141B27) else Color(0xFFFFFFFF))
-                        .border(1.dp, if (isDark) Color(0xFF263244) else Color(0xFFE2E8F0), DockOuterShape)
+                        .background(if (isDark) Color(0xEB070D1A) else Color(0xF5FFFFFF))
+                        .border(
+                            1.dp,
+                            if (isDark) Color(0x3800F0FF) else Color(0x330066FF),
+                            DockOuterShape
+                        )
                 }
             )
             .padding(horizontal = 6.dp, vertical = 5.dp)

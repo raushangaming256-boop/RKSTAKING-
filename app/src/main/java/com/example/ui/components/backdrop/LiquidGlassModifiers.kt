@@ -478,10 +478,12 @@ fun SmoothLedgerList(
 @Composable
 fun rememberIosFlingBehavior(
     pcSnappy: Boolean = false,
-    mass32x: Boolean = false
+    mass32x: Boolean = false,
+    telegramUltra: Boolean = false
 ): FlingBehavior {
-    val decaySpec = remember(pcSnappy, mass32x) {
+    val decaySpec = remember(pcSnappy, mass32x, telegramUltra) {
         val friction = when {
+            telegramUltra -> 0.34f
             pcSnappy && mass32x -> 0.40f
             pcSnappy || mass32x -> 0.44f
             else -> 0.54f

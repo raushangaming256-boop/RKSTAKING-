@@ -312,23 +312,12 @@ fun MyApplicationTheme(
       customColorEnabled -> {
         buildCustomColorScheme(Color(customColorArgb), darkTheme)
       }
-      iosTheme -> {
-        if (darkTheme) IosDarkColorScheme else IosLightColorScheme
-      }
-      kitsuneTheme -> {
-        if (darkTheme) KitsuneDarkColorScheme else KitsuneLightColorScheme
-      }
-      cyber2070Theme -> {
-        if (darkTheme) Cyber2070DarkColorScheme else Cyber2070LightColorScheme
-      }
       nothingTheme -> {
         if (darkTheme) NothingDarkColorScheme else NothingLightColorScheme
       }
-      dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+      else -> {
+        if (darkTheme) Cyber2070DarkColorScheme else Cyber2070LightColorScheme
       }
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
     }
   }
 

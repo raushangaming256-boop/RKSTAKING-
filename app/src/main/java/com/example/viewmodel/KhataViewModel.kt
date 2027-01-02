@@ -7,7 +7,12 @@ import com.example.data.KhataRepository
 import com.example.data.TransactionEntity
 import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateInfo
+import com.example.data.FastLedgerCache
+import com.example.data.FastLedgerSnapshot
 import com.example.data.UpdateStatus
+import com.example.sms.AutoSmsDispatchReport
+import com.example.sms.AutoSmsLogEntry
+import com.example.sms.AutoSmsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -176,6 +181,14 @@ class KhataViewModel(
                     }
                 }
         }
+
+        // Pre-warm instant customer/balance snapshot cache so Frame 1 renders with zero hang
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = FastLedgerCache.loadSnapshot(context)
+            if (snap != null && !hasRoomCustomersEmitted.value) {
+                cachedLedgerSnapshot.value = snap
+            }
+        }
     }
 
     private val prefs = context.getSharedPreferences("okkhata_settings", android.content.Context.MODE_PRIVATE)
@@ -246,6 +259,18 @@ class KhataViewModel(
     val bookScrollAnimationEnabled = MutableStateFlow(prefs.getBoolean("book_scroll_animation_enabled", false))
     val elasticBounceEnabled = MutableStateFlow(prefs.getBoolean("elastic_bounce_enabled", false))
     val buttonSpringEnabled = MutableStateFlow(prefs.getBoolean("button_spring_enabled", true))
+
+    // Telegram Smooth 10000x Engine (flat 0-lag customer boxes + Telegram glide fling + instant cache)
+    val smooth10000xEnabled = MutableStateFlow(prefs.getBoolean("smooth_10000x_enabled", true))
+    private val cachedLedgerSnapshot = MutableStateFlow<FastLedgerSnapshot?>(null)
+    private val hasRoomCustomersEmitted = MutableStateFlow(false)
+
+    // Auto SMS Global Template & Delivery State
+    val autoSmsTemplate = MutableStateFlow(AutoSmsManager.getTemplate(context))
+    val autoSmsOnlyDue = MutableStateFlow(AutoSmsManager.isOnlyDueEnabled(context))
+    val autoSmsLastSummary = MutableStateFlow(AutoSmsManager.getLastSummary(context))
+    val autoSmsLogEntries = MutableStateFlow<List<AutoSmsLogEntry>>(AutoSmsManager.getSendLog(context))
+    val autoSmsRunInProgress = MutableStateFlow(false)
 
     // Online App Update Engine
     val appUpdateManager = AppUpdateManager(context)
@@ -640,6 +665,51 @@ class KhataViewModel(
         buttonSpringEnabled.value = enabled
     }
 
+    fun setSmooth10000xEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("smooth_10000x_enabled", enabled).apply()
+        smooth10000xEnabled.value = enabled
+        if (enabled) {
+            setMass32xEngineActive(true)
+        }
+    }
+
+    fun setAutoSmsTemplate(template: String) {
+        prefs.edit().putString(AutoSmsManager.KEY_TEMPLATE, template).apply()
+        autoSmsTemplate.value = template
+    }
+
+    fun resetAutoSmsTemplate() {
+        prefs.edit().putString(AutoSmsManager.KEY_TEMPLATE, AutoSmsManager.DEFAULT_TEMPLATE).apply()
+        autoSmsTemplate.value = AutoSmsManager.DEFAULT_TEMPLATE
+    }
+
+    fun setAutoSmsOnlyDue(enabled: Boolean) {
+        prefs.edit().putBoolean(AutoSmsManager.KEY_ONLY_DUE, enabled).apply()
+        autoSmsOnlyDue.value = enabled
+    }
+
+    fun refreshAutoSmsStatus() {
+        autoSmsLastSummary.value = AutoSmsManager.getLastSummary(context)
+        autoSmsLogEntries.value = AutoSmsManager.getSendLog(context)
+    }
+
+    fun runDueAutoSmsNow(onComplete: (AutoSmsDispatchReport) -> Unit = {}) {
+        if (autoSmsRunInProgress.value) return
+        autoSmsRunInProgress.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = AutoSmsManager.dispatchDueReminders(context)
+                autoSmsLastSummary.value = AutoSmsManager.getLastSummary(context)
+                autoSmsLogEntries.value = AutoSmsManager.getSendLog(context)
+                launch(Dispatchers.Main) {
+                    onComplete(report)
+                }
+            } finally {
+                autoSmsRunInProgress.value = false
+            }
+        }
+    }
+
     fun setDisplay90HzActive(enabled: Boolean) {
         prefs.edit().putBoolean("display_90hz_active", enabled).apply()
         display90HzActive.value = enabled
@@ -838,9 +908,29 @@ class KhataViewModel(
         val summary: KhataSummary
     )
 
+    private val liveCustomersFlow = combine(
+        repository.allCustomers.map { list ->
+            hasRoomCustomersEmitted.value = true
+            list
+        },
+        cachedLedgerSnapshot
+    ) { live, cache ->
+        if (live.isNotEmpty() || hasRoomCustomersEmitted.value) live
+        else cache?.customers ?: emptyList()
+    }
+
+    private val liveAggregatesRawFlow = combine(
+        repository.customerLedgerAggregates,
+        cachedLedgerSnapshot,
+        hasRoomCustomersEmitted
+    ) { live, cache, roomReady ->
+        if (roomReady) live
+        else cache?.aggregates ?: live
+    }
+
     private val ledgerAggregatesFlow = combine(
-        repository.allCustomers,
-        repository.customerLedgerAggregates
+        liveCustomersFlow,
+        liveAggregatesRawFlow
     ) { customers, aggregatesList ->
         val cap = customers.size.coerceAtLeast(16)
         val balanceMap = HashMap<Int, Double>(cap)
@@ -867,6 +957,14 @@ class KhataViewModel(
             }
         }
 
+        if (hasRoomCustomersEmitted.value) {
+            if (customers.isEmpty()) {
+                FastLedgerCache.clear(context)
+            } else {
+                FastLedgerCache.saveSnapshot(context, customers, balanceMap, lastTxMap)
+            }
+        }
+
         LedgerAggregates(
             balanceMap = balanceMap,
             lastTxMap = lastTxMap,
@@ -890,7 +988,7 @@ class KhataViewModel(
 
     // Master list of all customers, sorted and filtered with zero UI-thread overhead
     val customerUiModels: StateFlow<List<CustomerUiModel>> = combine(
-        repository.allCustomers,
+        liveCustomersFlow,
         ledgerAggregatesFlow,
         debouncedSearchQuery,
         selectedFilter,
@@ -1141,6 +1239,9 @@ class KhataViewModel(
                     autoSmsTime = time
                 )
                 repository.insertCustomer(updated)
+                if (enabled) {
+                    AutoSmsManager.schedulePeriodicWork(context)
+                }
                 launch(Dispatchers.Main) {
                     onComplete(true)
                 }

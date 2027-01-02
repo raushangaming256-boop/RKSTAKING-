@@ -2647,6 +2647,9 @@ fun CustomerDetailContent(
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
+    val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
+    val autoSmsTemplate by viewModel.autoSmsTemplate.collectAsStateWithLifecycle()
+    val autoSmsOnlyDue by viewModel.autoSmsOnlyDue.collectAsStateWithLifecycle()
     val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
     val lowLatencyScrollActive = zeroLagEngineActive || isPcModeActive
     val showJumpLatestPill by remember {
@@ -2838,48 +2841,72 @@ fun CustomerDetailContent(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Quick Action Chips
+                        // Quick Action Boxes (single clean aligned row, Auto, AI, WA, Card, SMS)
+                        val cyberPrimary = Cyber2090Colors.primary(isDark)
+                        val cyberDueColor = Cyber2090Colors.due(isDark)
+                        val aiAccent = if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
+                        val waAccent = Color(0xFF25D366)
+                        val smsAccent = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            AssistChip(
+                            CyberQuickActionBox(
+                                label = "Auto",
+                                icon = Icons.Default.Alarm,
+                                accentColor = if (customer.autoSmsEnabled) cyberDueColor else cyberPrimary,
+                                isDark = isDark,
+                                isHighlighted = customer.autoSmsEnabled,
+                                testTag = "detail_action_auto_sms",
                                 onClick = { showAutoSmsDialog = true },
-                                label = { Text(if (customer.autoSmsEnabled) "⏰ Auto SMS (${customer.autoSmsFrequency})" else "⏰ Auto SMS") },
-                                leadingIcon = { Icon(Icons.Default.Alarm, contentDescription = null, tint = if (customer.autoSmsEnabled) OkGreenPrimary else okTextMuted) },
-                                colors = if (customer.autoSmsEnabled) AssistChipDefaults.assistChipColors(containerColor = OkGreenLight, labelColor = OkGreenDark) else AssistChipDefaults.assistChipColors()
+                                modifier = Modifier.weight(1f)
                             )
                             if (netBalance > 0) {
-                                AssistChip(
+                                CyberQuickActionBox(
+                                    label = "AI",
+                                    icon = Icons.Default.AutoAwesome,
+                                    accentColor = aiAccent,
+                                    isDark = isDark,
+                                    testTag = "detail_action_ai",
                                     onClick = { showAiReminderDialog = true },
-                                    label = { Text("✨ AI") },
-                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = OkGreenPrimary) }
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                            AssistChip(
+                            CyberQuickActionBox(
+                                label = "WA",
+                                icon = Icons.AutoMirrored.Filled.Send,
+                                accentColor = waAccent,
+                                isDark = isDark,
+                                testTag = "detail_action_whatsapp",
                                 onClick = {
                                     shareWhatsAppReport(context, customer, activeTransactions, netBalance, shopName, upiId)
                                 },
-                                label = { Text("📱 Direct WA") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color(0xFF25D366)) }
+                                modifier = Modifier.weight(1f)
                             )
-                            AssistChip(
+                            CyberQuickActionBox(
+                                label = "Card",
+                                icon = Icons.Default.QrCode2,
+                                accentColor = cyberPrimary,
+                                isDark = isDark,
+                                testTag = "detail_action_okcard",
                                 onClick = {
                                     coroutineScope.launch {
                                         shareOkCreditCardOnWhatsApp(context, customer, netBalance, shopName, upiId, shopkeeperPhotoPath)
                                     }
                                 },
-                                label = { Text("🖼️ OkCard") },
-                                leadingIcon = { Icon(Icons.Default.QrCode2, contentDescription = null, tint = OkGreenPrimary) }
+                                modifier = Modifier.weight(1f)
                             )
-                            AssistChip(
+                            CyberQuickActionBox(
+                                label = "SMS",
+                                icon = Icons.Default.Message,
+                                accentColor = smsAccent,
+                                isDark = isDark,
+                                testTag = "detail_action_sms",
                                 onClick = {
                                     sendSmsReport(context, customer, netBalance, shopName, upiId)
                                 },
-                                label = { Text("💬 SMS") },
-                                leadingIcon = { Icon(Icons.Default.Message, contentDescription = null, tint = OkGreenPrimary) }
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -2888,9 +2915,9 @@ fun CustomerDetailContent(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(OkGreenLight.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
-                                    .border(1.dp, OkGreenPrimary.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .clip(CyberBadgeShape)
+                                    .background(cyberDueColor.copy(alpha = if (isDark) 0.14f else 0.10f), CyberBadgeShape)
+                                    .border(0.9.dp, cyberDueColor.copy(alpha = 0.45f), CyberBadgeShape)
                                     .clickable { showAutoSmsDialog = true }
                             ) {
                                 Row(
@@ -2907,17 +2934,24 @@ fun CustomerDetailContent(
                                         Icon(
                                             imageVector = Icons.Default.NotificationsActive,
                                             contentDescription = null,
-                                            tint = OkGreenPrimary,
-                                            modifier = Modifier.size(16.dp)
+                                            tint = cyberDueColor,
+                                            modifier = Modifier.size(15.dp)
                                         )
                                         Text(
-                                            text = "Auto SMS: ${customer.autoSmsFrequency} @ ${customer.autoSmsTime}",
-                                            fontSize = 11.sp,
+                                            text = "AUTO SMS • ${customer.autoSmsFrequency} @ ${customer.autoSmsTime}",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = OkGreenDark
+                                            color = cyberDueColor
                                         )
                                     }
-                                    Text("Edit ✏️", fontSize = 10.sp, color = OkGreenDark, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = "EDIT",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        color = cyberDueColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -3381,16 +3415,21 @@ fun CustomerDetailContent(
     }
 
     if (showAutoSmsDialog) {
-        AutoSmsDialog(
+        AutoSmsBottomSheet(
             customer = customer,
             netBalance = netBalance,
             shopName = shopName,
             upiId = upiId,
+            globalTemplate = autoSmsTemplate,
+            onlyDueEnabled = autoSmsOnlyDue,
+            animationsEnabled = animationsEnabled,
+            buttonSpringEnabled = buttonSpringEnabled,
+            animationSpeedScale = animationSpeedScale,
             onSaveSchedule = { enabled, freq, time ->
                 viewModel.updateCustomerAutoSms(customer.id, enabled, freq, time)
             },
-            onSendNow = {
-                sendSmsReport(context, customer, netBalance, shopName, upiId)
+            onSmsSent = {
+                viewModel.refreshAutoSmsStatus()
             },
             onDismiss = { showAutoSmsDialog = false }
         )
@@ -5900,6 +5939,11 @@ fun SettingsDialog(
     val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
     val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
+    val autoSmsTemplate by viewModel.autoSmsTemplate.collectAsStateWithLifecycle()
+    val autoSmsOnlyDue by viewModel.autoSmsOnlyDue.collectAsStateWithLifecycle()
+    val autoSmsLastSummary by viewModel.autoSmsLastSummary.collectAsStateWithLifecycle()
+    val autoSmsLogEntries by viewModel.autoSmsLogEntries.collectAsStateWithLifecycle()
+    val autoSmsRunInProgress by viewModel.autoSmsRunInProgress.collectAsStateWithLifecycle()
 
     var tempShopName by remember(shopName) { mutableStateOf(shopName) }
     var tempUpiId by remember(upiId) { mutableStateOf(upiId) }
@@ -7788,6 +7832,35 @@ fun SettingsDialog(
                                 }
                             }
                         }
+
+                        // 10. AUTO SMS TEMPLATE & DELIVERY NOTICE SETTINGS CARD
+                        AutoSmsSettingsCard(
+                            template = autoSmsTemplate,
+                            onlyDueEnabled = autoSmsOnlyDue,
+                            lastSummary = autoSmsLastSummary,
+                            logEntries = autoSmsLogEntries,
+                            isRunningNow = autoSmsRunInProgress,
+                            shopName = shopName,
+                            upiId = upiId,
+                            animationsEnabled = animationsEnabled,
+                            buttonSpringEnabled = buttonSpringEnabled,
+                            animationSpeedScale = animationSpeedScale,
+                            onTemplateChange = { viewModel.setAutoSmsTemplate(it) },
+                            onResetTemplate = { viewModel.resetAutoSmsTemplate() },
+                            onOnlyDueChange = { viewModel.setAutoSmsOnlyDue(it) },
+                            onRunDueNow = {
+                                viewModel.runDueAutoSmsNow { report ->
+                                    val msg = when {
+                                        report.permissionMissing -> "SMS permission दें पहले"
+                                        report.sentCount > 0 -> "${report.sentCount} ग्राहकों को SMS भेजा गया! नोटिस चेक करें"
+                                        report.failedCount > 0 -> "${report.failedCount} SMS भेजने में दिक्कत आई"
+                                        else -> "अभी कोई बकाया SMS बाकी नहीं है"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onRefreshStatus = { viewModel.refreshAutoSmsStatus() }
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(2.dp))

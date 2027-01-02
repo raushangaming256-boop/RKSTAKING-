@@ -24,6 +24,8 @@ class OkKhataApplication : Application() {
                 appCtx.getSharedPreferences("app_online_update_prefs", Context.MODE_PRIVATE)
                 appCtx.getSharedPreferences("google_cloud_sync_prefs", Context.MODE_PRIVATE)
                 KhataDatabase.getDatabase(appCtx).openHelper.writableDatabase
+                com.example.data.FastLedgerCache.loadSnapshot(appCtx)
+                com.example.sms.AutoSmsManager.schedulePeriodicWork(appCtx)
             } catch (_: Throwable) {
             }
         }
