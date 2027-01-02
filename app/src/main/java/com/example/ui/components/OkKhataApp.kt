@@ -1767,7 +1767,7 @@ fun DashboardContent(
                     CustomerItemCard(
                         uiModel = uiModel,
                         isGlassActive = false,
-                        performanceMode = false,
+                        performanceMode = true,
                         shape = CyberCardShape,
                         showAvatar = showCustomerAvatars,
                         isDark = isDark,

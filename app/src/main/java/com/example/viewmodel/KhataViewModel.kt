@@ -818,7 +818,7 @@ class KhataViewModel(
     val searchQuery = MutableStateFlow("")
     @OptIn(FlowPreview::class)
     private val debouncedSearchQuery = searchQuery
-        .debounce { query -> if (query.isEmpty()) 0L else 50L }
+        .debounce { query -> if (query.isEmpty()) 0L else 24L }
         .distinctUntilChanged()
     val selectedFilter = MutableStateFlow(KhataFilter.ALL)
     val isSortedByAmount = MutableStateFlow(true) // defaults to true for high-to-low amount sorting
@@ -957,14 +957,6 @@ class KhataViewModel(
             }
         }
 
-        if (hasRoomCustomersEmitted.value) {
-            if (customers.isEmpty()) {
-                FastLedgerCache.clear(context)
-            } else {
-                FastLedgerCache.saveSnapshot(context, customers, balanceMap, lastTxMap)
-            }
-        }
-
         LedgerAggregates(
             balanceMap = balanceMap,
             lastTxMap = lastTxMap,
@@ -975,6 +967,40 @@ class KhataViewModel(
         started = SharingStarted.Eagerly,
         initialValue = LedgerAggregates(emptyMap(), emptyMap(), KhataSummary())
     )
+
+    @OptIn(FlowPreview::class)
+    private val debouncedLedgerCacheRefresh = combine(
+        liveCustomersFlow,
+        ledgerAggregatesFlow
+    ) { customers, aggregates ->
+        if (hasRoomCustomersEmitted.value && customers.isNotEmpty()) {
+            Pair(customers, aggregates)
+        } else if (hasRoomCustomersEmitted.value) {
+            null
+        } else {
+            null
+        }
+    }
+        .debounce(750L)
+        .distinctUntilChanged()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            debouncedLedgerCacheRefresh.collect { payload ->
+                if (payload == null) {
+                    if (hasRoomCustomersEmitted.value) FastLedgerCache.clear(context)
+                } else {
+                    val (customers, aggregates) = payload
+                    FastLedgerCache.saveSnapshot(
+                        context,
+                        customers,
+                        aggregates.balanceMap,
+                        aggregates.lastTxMap
+                    )
+                }
+            }
+        }
+    }
 
     // Financial business summary for header component
     val khataSummary: StateFlow<KhataSummary> = ledgerAggregatesFlow
