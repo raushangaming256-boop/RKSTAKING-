@@ -79,6 +79,13 @@ class KhataRepository(private val khataDao: KhataDao) {
         khataDao.deleteAllCustomers()
     }
 
+    suspend fun replaceAllData(
+        customers: List<CustomerEntity>,
+        transactions: List<TransactionEntity>
+    ) {
+        khataDao.replaceAllData(customers, transactions)
+    }
+
     fun getCustomerWithTransactionsFlow(customerId: Int): Flow<CustomerWithTransactions?> {
         return khataDao.getCustomerWithTransactionsFlow(customerId)
     }

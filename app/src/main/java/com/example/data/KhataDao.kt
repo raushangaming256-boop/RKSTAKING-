@@ -112,6 +112,14 @@ interface KhataDao {
     @Query("DELETE FROM transactions")
     suspend fun deleteAllTransactions()
 
+    @Transaction
+    suspend fun replaceAllData(customers: List<CustomerEntity>, transactions: List<TransactionEntity>) {
+        deleteAllTransactions()
+        deleteAllCustomers()
+        if (customers.isNotEmpty()) insertCustomers(customers)
+        if (transactions.isNotEmpty()) insertTransactions(transactions)
+    }
+
     // 1-to-many Customer + Transaction History relations
     @Transaction
     @Query("SELECT * FROM customers WHERE id = :customerId LIMIT 1")

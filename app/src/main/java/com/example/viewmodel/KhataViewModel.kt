@@ -9,6 +9,8 @@ import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateInfo
 import com.example.data.FastLedgerCache
 import com.example.data.FastLedgerSnapshot
+import com.example.data.GoogleDriveBackupFile
+import com.example.data.GoogleDriveBackupManager
 import com.example.data.UpdateStatus
 import com.example.sms.AutoSmsDispatchReport
 import com.example.sms.AutoSmsLogEntry
@@ -148,6 +150,7 @@ class KhataViewModel(
     val backupManager: com.example.data.CloudBackupManager,
     private val context: android.content.Context
 ) : ViewModel() {
+    private val googleDriveBackupManager = GoogleDriveBackupManager(context, repository)
 
     private val autoBackupTrigger = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
@@ -827,6 +830,70 @@ class KhataViewModel(
     val isBackingUp = MutableStateFlow(false)
     val isRestoring = MutableStateFlow(false)
     val backupSuccessEvent = MutableStateFlow<String?>(null)
+    val googleDriveAccountEmail = MutableStateFlow(googleDriveBackupManager.getSignedInEmail())
+    val googleDriveBackups = MutableStateFlow<List<GoogleDriveBackupFile>>(emptyList())
+    val isGoogleDriveBusy = MutableStateFlow(false)
+
+    fun setGoogleDriveAccount(email: String) {
+        googleDriveBackupManager.setSignedInEmail(email)
+        googleDriveAccountEmail.value = email
+    }
+
+    fun clearGoogleDriveAccount() {
+        googleDriveBackupManager.clearSignedInEmail()
+        googleDriveAccountEmail.value = null
+        googleDriveBackups.value = emptyList()
+    }
+
+    fun uploadGoogleDriveBackup(onComplete: (String) -> Unit = {}) {
+        if (isGoogleDriveBusy.value) return
+        viewModelScope.launch {
+            isGoogleDriveBusy.value = true
+            try {
+                googleDriveBackupManager.uploadCurrentLedger()
+                try {
+                    googleDriveBackups.value = googleDriveBackupManager.listBackups()
+                } catch (historyError: Exception) {
+                    android.util.Log.w("GoogleDriveBackup", "Backup uploaded, but backup history could not be refreshed.", historyError)
+                }
+                onComplete("Ledger backup uploaded to Google Drive.")
+            } catch (e: Exception) {
+                onComplete("Drive backup failed: ${e.message ?: "Please try again."}")
+            } finally {
+                isGoogleDriveBusy.value = false
+            }
+        }
+    }
+
+    fun refreshGoogleDriveBackups(onComplete: (String?) -> Unit = {}) {
+        if (isGoogleDriveBusy.value || googleDriveAccountEmail.value == null) return
+        viewModelScope.launch {
+            isGoogleDriveBusy.value = true
+            try {
+                googleDriveBackups.value = googleDriveBackupManager.listBackups()
+                onComplete(null)
+            } catch (e: Exception) {
+                onComplete("Could not load Drive backups: ${e.message ?: "Please try again."}")
+            } finally {
+                isGoogleDriveBusy.value = false
+            }
+        }
+    }
+
+    fun restoreGoogleDriveBackup(fileId: String, onComplete: (String) -> Unit = {}) {
+        if (isGoogleDriveBusy.value) return
+        viewModelScope.launch {
+            isGoogleDriveBusy.value = true
+            try {
+                val safetyCopy = googleDriveBackupManager.restoreBackup(fileId)
+                onComplete("Restore complete. Previous ledger saved at ${safetyCopy.name}.")
+            } catch (e: Exception) {
+                onComplete("Drive restore failed: ${e.message ?: "Please try again."}")
+            } finally {
+                isGoogleDriveBusy.value = false
+            }
+        }
+    }
 
     // Gemini Insights response tracking
     val aiInsightsText = MutableStateFlow<String?>(null)

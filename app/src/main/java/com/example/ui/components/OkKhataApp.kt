@@ -5811,12 +5811,87 @@ fun SettingsDialog(
     val autoSmsLastSummary by viewModel.autoSmsLastSummary.collectAsStateWithLifecycle()
     val autoSmsLogEntries by viewModel.autoSmsLogEntries.collectAsStateWithLifecycle()
     val autoSmsRunInProgress by viewModel.autoSmsRunInProgress.collectAsStateWithLifecycle()
+    val googleDriveAccountEmail by viewModel.googleDriveAccountEmail.collectAsStateWithLifecycle()
+    val googleDriveBackups by viewModel.googleDriveBackups.collectAsStateWithLifecycle()
+    val isGoogleDriveBusy by viewModel.isGoogleDriveBusy.collectAsStateWithLifecycle()
 
     var tempShopName by remember(shopName) { mutableStateOf(shopName) }
     var tempUpiId by remember(upiId) { mutableStateOf(upiId) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showPinForUpiDialog by remember { mutableStateOf(false) }
     var isUpiUnlocked by remember { mutableStateOf(false) }
+    var pendingDriveRestore by remember { mutableStateOf<com.example.data.GoogleDriveBackupFile?>(null) }
+
+    val googleSignInOptions = remember {
+        com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder(
+            com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN
+        )
+            .requestEmail()
+            .requestScopes(
+                com.google.android.gms.common.api.Scope(
+                    com.example.data.GoogleDriveBackupManager.DRIVE_SCOPE
+                )
+            )
+            .build()
+    }
+    val googleSignInClient = remember(context, googleSignInOptions) {
+        com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(context, googleSignInOptions)
+    }
+    val googleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        try {
+            val account = com.google.android.gms.auth.api.signin.GoogleSignIn
+                .getSignedInAccountFromIntent(result.data)
+                .getResult(com.google.android.gms.common.api.ApiException::class.java)
+            val email = account.email
+            if (email.isNullOrBlank()) {
+                Toast.makeText(context, "Google did not return an email address.", Toast.LENGTH_LONG).show()
+            } else {
+                viewModel.setGoogleDriveAccount(email)
+                Toast.makeText(context, "Connected to $email", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: com.google.android.gms.common.api.ApiException) {
+            Toast.makeText(context, "Google sign-in failed (${e.statusCode}). Check Google OAuth setup and retry.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(googleDriveAccountEmail) {
+        if (googleDriveAccountEmail != null) {
+            viewModel.refreshGoogleDriveBackups { error ->
+                if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    pendingDriveRestore?.let { backup ->
+        AlertDialog(
+            onDismissRequest = { pendingDriveRestore = null },
+            title = { Text("Restore Google Drive backup?") },
+            text = {
+                Text(
+                    "This replaces the current ledger with ${backup.name}. A safety copy of the current data will be saved on this phone first."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDriveRestore = null
+                        viewModel.restoreGoogleDriveBackup(backup.id) { message ->
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDriveRestore = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -5997,6 +6072,136 @@ fun SettingsDialog(
                                     }
                                 }
                                 Icon(Icons.Default.ChevronRight, contentDescription = null, tint = okTextMuted)
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth().testTag("settings_google_drive_backup_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudSync, contentDescription = null, tint = OkGreenPrimary)
+                                    Text("Google Drive Backup & Restore", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                }
+                                Text(
+                                    text = "Backup private OkKhata data to your Google account. Restore replaces this phone's ledger; a safety copy is saved first.",
+                                    fontSize = 11.sp,
+                                    color = okTextMuted
+                                )
+                                if (googleDriveAccountEmail == null) {
+                                    Button(
+                                        onClick = { googleSignInLauncher.launch(googleSignInClient.signInIntent) },
+                                        modifier = Modifier.fillMaxWidth().testTag("google_drive_sign_in"),
+                                        enabled = !isGoogleDriveBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = OkGreenPrimary)
+                                    ) {
+                                        Icon(Icons.Default.AccountCircle, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Sign in with Google")
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Connected: $googleDriveAccountEmail",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                viewModel.uploadGoogleDriveBackup { message ->
+                                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).testTag("google_drive_upload_backup"),
+                                            enabled = !isGoogleDriveBusy,
+                                            colors = ButtonDefaults.buttonColors(containerColor = OkGreenPrimary)
+                                        ) {
+                                            Icon(Icons.Default.CloudUpload, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Back up")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.refreshGoogleDriveBackups { error ->
+                                                    if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).testTag("google_drive_refresh_backups"),
+                                            enabled = !isGoogleDriveBusy
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Refresh")
+                                        }
+                                    }
+                                    if (isGoogleDriveBusy) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            Text("Connecting to Google Drive…", fontSize = 11.sp, color = okTextMuted)
+                                        }
+                                    }
+                                    if (googleDriveBackups.isEmpty() && !isGoogleDriveBusy) {
+                                        Text("No OkKhata Drive backups found yet.", fontSize = 11.sp, color = okTextMuted)
+                                    }
+                                    googleDriveBackups.take(5).forEach { backup ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    backup.name,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(backup.modifiedTime, fontSize = 9.sp, color = okTextMuted)
+                                            }
+                                            TextButton(
+                                                onClick = { pendingDriveRestore = backup },
+                                                enabled = !isGoogleDriveBusy,
+                                                modifier = Modifier.testTag("google_drive_restore_${backup.id}")
+                                            ) {
+                                                Text("Restore", color = OkOrangeRed)
+                                            }
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            googleSignInClient.signOut().addOnCompleteListener { task ->
+                                                if (task.isSuccessful) {
+                                                    viewModel.clearGoogleDriveAccount()
+                                                    Toast.makeText(context, "Google account disconnected.", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, "Could not disconnect Google account.", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        },
+                                        enabled = !isGoogleDriveBusy
+                                    ) {
+                                        Text("Sign out", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
                             }
                         }
 
