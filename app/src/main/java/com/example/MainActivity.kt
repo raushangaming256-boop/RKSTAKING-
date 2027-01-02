@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var pcPowerActive = false
     @Volatile
-    private var maxRefreshPreferred = false
+    private var maxRefreshPreferred = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,9 +43,9 @@ class MainActivity : ComponentActivity() {
         // APatch-style System Blur detection & real-time sync with Android 12+ WindowManager
         setupSystemBlurSupport(viewModel)
         pcPowerActive = viewModel.isPcModeActive.value
-        maxRefreshPreferred = pcPowerActive || viewModel.mass32xEngineActive.value
+        maxRefreshPreferred = true
         applyHighRefreshRate(
-            preferMaxRefreshRate = maxRefreshPreferred,
+            preferMaxRefreshRate = true,
             isPcPowerMode = pcPowerActive
         )
 
@@ -71,11 +71,11 @@ class MainActivity : ComponentActivity() {
             val isMass32xActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
             androidx.compose.runtime.LaunchedEffect(isPcModeActive, isMass32xActive) {
                 pcPowerActive = isPcModeActive
-                maxRefreshPreferred = isPcModeActive || isMass32xActive
-                if (maxRefreshPreferred != lastAppliedMaxRefresh || pcPowerActive != lastAppliedPcPower) {
+                maxRefreshPreferred = true
+                if (!highRefreshRateApplied || pcPowerActive != lastAppliedPcPower) {
                     highRefreshRateApplied = false
                     applyHighRefreshRate(
-                        preferMaxRefreshRate = maxRefreshPreferred,
+                        preferMaxRefreshRate = true,
                         isPcPowerMode = pcPowerActive
                     )
                 }
@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyHighRefreshRate(
-        preferMaxRefreshRate: Boolean = false,
+        preferMaxRefreshRate: Boolean = true,
         isPcPowerMode: Boolean = false
     ) {
         if (highRefreshRateApplied && preferMaxRefreshRate == lastAppliedMaxRefresh && isPcPowerMode == lastAppliedPcPower) return
@@ -145,19 +145,18 @@ class MainActivity : ComponentActivity() {
             window.setPreferMinimalPostProcessing(isPcPowerMode)
         }
 
-        val targetMode = if (preferMaxRefreshRate) {
-            val modes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                display?.supportedModes
-            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                window.windowManager.defaultDisplay.supportedModes
-            } else {
-                null
-            }
-            modes?.maxByOrNull { it.refreshRate }
+        val modes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            display?.supportedModes
+        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            @Suppress("DEPRECATION")
+            window.windowManager.defaultDisplay.supportedModes
         } else {
             null
         }
+        val targetMode = modes?.maxWithOrNull(
+            compareBy<android.view.Display.Mode> { it.refreshRate }
+                .thenBy { it.physicalWidth.toLong() * it.physicalHeight.toLong() }
+        )
 
         window.attributes = window.attributes.apply {
             preferredDisplayModeId = targetMode?.modeId ?: 0

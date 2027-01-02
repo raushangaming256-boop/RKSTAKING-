@@ -15,7 +15,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -154,7 +153,6 @@ fun OkKhataApp(viewModel: KhataViewModel) {
         )
     }
 
-    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
@@ -182,28 +180,10 @@ fun OkKhataApp(viewModel: KhataViewModel) {
     var quickAddIsCredit by remember { mutableStateOf(true) }
 
     val safeTint = glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)
-    val activeTintPreset = GLASS_TINT_PRESETS[safeTint]
     val resolvedTintColor: Color? = when {
         customColorEnabled -> Color(customColorArgb)
-        safeTint > 0 -> activeTintPreset.color
+        safeTint > 0 -> GLASS_TINT_PRESETS[safeTint].color
         else -> null
-    }
-    val rootBgBrush = remember(isDark, resolvedTintColor) {
-        Brush.verticalGradient(
-            colors = if (isDark) {
-                listOf(
-                    (resolvedTintColor?.copy(alpha = 0.16f) ?: Color(0xFF0E1729)),
-                    Color(0xFF080C15),
-                    Color(0xFF05080F)
-                )
-            } else {
-                listOf(
-                    (resolvedTintColor?.copy(alpha = 0.10f) ?: Color(0xFFEAF0F8)),
-                    Color(0xFFF5F7FB),
-                    Color(0xFFFFFFFF)
-                )
-            }
-        )
     }
 
     androidx.compose.runtime.CompositionLocalProvider(
@@ -212,38 +192,19 @@ fun OkKhataApp(viewModel: KhataViewModel) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(rootBgBrush)
+                .cyberHudBackdrop(isDark = isDark)
         ) {
-            // Zero-lag luminous radial ambient mesh & scrolling content (TopBar stays 100% sharp)
             Box(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (isGlassActive && !isPcModeActive) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .ambientLiquidGlassBackdrop(
-                                isDark = isDark,
-                                isGlassActive = true,
-                                tintColor = resolvedTintColor ?: Color(0xFF007AFF)
-                            )
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (isPcModeActive) Modifier else Modifier.waterRippleEffect(
-                                state = rootRippleState,
-                                rippleColor = resolvedTintColor ?: Color(0xFF38BDF8)
-                            )
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (isPcModeActive) Modifier else Modifier.waterRippleEffect(
+                            state = rootRippleState,
+                            rippleColor = resolvedTintColor ?: Cyber2090Colors.primary(isDark)
                         )
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        AnimatedContent(
+                    )
+            ) {
+                AnimatedContent(
                             targetState = currentScreen,
                             label = "screen_transition",
                             transitionSpec = {
@@ -319,24 +280,22 @@ fun OkKhataApp(viewModel: KhataViewModel) {
                                     )
                                 }
                             }
-                        }
                     }
 
-                    if (currentScreen is AppScreen.Dashboard) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                        ) {
-                            DashboardBottomBar(
-                                viewModel = viewModel,
-                                isBackupActive = showBackupDialog,
-                                backdropState = null,
-                                blurRadiusDp = 0f,
-                                onAddCustomerClick = { showAddCustomerDialog = true },
-                                onBackupClick = { showBackupDialog = true }
-                            )
-                        }
+                if (currentScreen is AppScreen.Dashboard) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        DashboardBottomBar(
+                            viewModel = viewModel,
+                            isBackupActive = showBackupDialog,
+                            backdropState = null,
+                            blurRadiusDp = 0f,
+                            onAddCustomerClick = { showAddCustomerDialog = true },
+                            onBackupClick = { showBackupDialog = true }
+                        )
                     }
                 }
             }
@@ -1495,11 +1454,8 @@ private fun StickyCustomerSearchHeader(
     val isSortedByAmount by viewModel.isSortedByAmount.collectAsStateWithLifecycle()
     val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
     val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
-    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
     val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
     val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
-    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
-    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
@@ -1542,17 +1498,6 @@ private fun StickyCustomerSearchHeader(
 
     val telegramBlue = if (customColorEnabled) Color(customColorArgb) else Color(0xFF3390EC)
     val pinnedBgColor = if (isDark) Color(0xE6090D16) else Color(0xEBF6F8FC)
-    val activeTint = when {
-        customColorEnabled -> Color(customColorArgb)
-        glassTintIndex > 0 -> GLASS_TINT_PRESETS[glassTintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
-        else -> null
-    }
-    val borderHighlightColor by animateColorAsState(
-        targetValue = if (searchActive) telegramBlue.copy(alpha = if (isDark) 0.72f else 0.65f)
-        else Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
-        animationSpec = if (animationsEnabled) tween(durationMillis = (160 * speedFactor).toInt().coerceIn(50, 320)) else snap(),
-        label = "searchBorderHighlight"
-    )
 
     Box(
         modifier = Modifier
@@ -1576,27 +1521,14 @@ private fun StickyCustomerSearchHeader(
                     scaleX = searchFocusScale
                     scaleY = searchFocusScale
                 }
-                .then(
-                    if (isGlassActive && !isPcModeActive) {
-                        Modifier.liquidGlass(
-                            shape = RoundedCornerShape(24.dp),
-                            surfaceColor = if (isDark) Color(0xC216202A) else Color(0xDCFFFFFF),
-                            highlightStart = borderHighlightColor,
-                            borderWidth = if (searchActive) 1.35.dp else 1.15.dp,
-                            specularIntensity = specularIntensity,
-                            chromaticGlow = chromaticGlowEnabled || searchActive,
-                            tintColor = if (searchActive) telegramBlue else activeTint
-                        )
-                    } else {
-                        Modifier
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(if (isDark) Color(0xFF141B27) else Color(0xFFFFFFFF))
-                            .border(
-                                width = if (searchActive) 1.3.dp else 1.dp,
-                                color = if (searchActive) telegramBlue else (if (isDark) Color(0xFF263244) else Color(0xFFE2E8F0)),
-                                shape = RoundedCornerShape(24.dp)
-                            )
-                    }
+                .background(
+                    color = Cyber2090Colors.surface(isDark),
+                    shape = CyberPillShape
+                )
+                .border(
+                    width = if (searchActive) 1.3.dp else 1.dp,
+                    color = if (searchActive) telegramBlue else Cyber2090Colors.border(isDark),
+                    shape = CyberPillShape
                 )
                 .testTag("magisk_liquid_search_bar")
         ) {
@@ -1742,21 +1674,8 @@ fun DashboardContent(
 ) {
     val customerUiModels by viewModel.customerUiModels.collectAsStateWithLifecycle()
     val showCustomerAvatars by viewModel.showCustomerAvatars.collectAsStateWithLifecycle()
-    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
-    val glassTintIndex by viewModel.glassTintIndex.collectAsStateWithLifecycle()
-    val customColorEnabled by viewModel.customThemeColorEnabled.collectAsStateWithLifecycle()
-    val customColorArgb by viewModel.customThemeColorArgb.collectAsStateWithLifecycle()
-    val specularIntensity by viewModel.specularIntensity.collectAsStateWithLifecycle()
-    val chromaticGlowEnabled by viewModel.chromaticGlowEnabled.collectAsStateWithLifecycle()
-    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
-    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
-    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
-    val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
-    val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
-    val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
-    val lowLatencyScrollActive = zeroLagEngineActive || isPcModeActive
     val isDark = isSystemInDarkTheme()
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryColor = Cyber2090Colors.primary(isDark)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val view = LocalView.current
@@ -1764,33 +1683,22 @@ fun DashboardContent(
     val showScrollTopPill by remember {
         derivedStateOf { lazyListState.firstVisibleItemIndex >= 4 }
     }
-    val iosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
     val nativeFling = ScrollableDefaults.flingBehavior()
 
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
-        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
         LazyColumn(
             state = lazyListState,
-            flingBehavior = if (lowLatencyScrollActive) nativeFling else iosFling,
-            modifier = Modifier
-                .fillMaxSize()
-                .iosElasticRubberBand(
-                    enabled = !lowLatencyScrollActive && animationsEnabled && elasticBounceEnabled,
-                    mass32x = mass32xEngineActive,
-                    pcSnappy = isPcModeActive
-                ),
+            flingBehavior = nativeFling,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = topContentPadding + 8.dp,
                 bottom = 112.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(if (isPcModeActive) 6.dp else 10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 1. Isolated Sticky Search Bar (typing does not recompose list or parent scaffold)
             stickyHeader(key = "sticky_customer_search_header", contentType = "sticky_search_header") {
@@ -1858,18 +1766,10 @@ fun DashboardContent(
                     }
                     CustomerItemCard(
                         uiModel = uiModel,
-                        modifier = Modifier.iosBookScrollAnimation(
-                            lazyListState = lazyListState,
-                            itemKey = uiModel.customer.id,
-                            enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
-                        ),
-                        isGlassActive = isGlassActive && !isPcModeActive,
-                        performanceMode = isPcModeActive,
+                        isGlassActive = false,
+                        performanceMode = false,
+                        shape = CyberCardShape,
                         showAvatar = showCustomerAvatars,
-                        tintIndex = glassTintIndex,
-                        customTintColor = if (customColorEnabled) Color(customColorArgb) else null,
-                        specularIntensity = specularIntensity,
-                        chromaticGlow = chromaticGlowEnabled,
                         isDark = isDark,
                         primaryColor = primaryColor,
                         onClick = onItemClick,
@@ -1877,8 +1777,6 @@ fun DashboardContent(
                     )
                 }
             }
-        }
-        }
         }
 
         // Floating iOS Liquid Glass "Scroll to Top" pill
@@ -2243,8 +2141,10 @@ fun CustomerItemCard(
     val mutedColor = if (isDark) MutedDarkText else MutedLightText
     val settledBg = if (isDark) SettledDarkBg else SettledLightBg
     val settledAmtColor = if (isDark) SettledDarkAmount else SettledLightAmount
-    val activeGlassTint = customTintColor ?: if (tintIndex > 0) {
-        GLASS_TINT_PRESETS[tintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
+    val activeGlassTint = if (isGlassActive) {
+        customTintColor ?: if (tintIndex > 0) {
+            GLASS_TINT_PRESETS[tintIndex.coerceIn(0, GLASS_TINT_PRESETS.size - 1)].color
+        } else null
     } else null
 
     if (performanceMode) {
@@ -2602,8 +2502,6 @@ fun CustomerDetailContent(
     val surfaceColor = colorScheme.surface
 
     val showCustomerAvatars by viewModel.showCustomerAvatars.collectAsStateWithLifecycle()
-    val isGlassActive by viewModel.isGlassActive.collectAsStateWithLifecycle()
-    val glassBlurIntensity by viewModel.glassBlurIntensity.collectAsStateWithLifecycle()
 
     var showAddTxDialog by remember { mutableStateOf(false) }
     var isAddingCredit by remember { mutableStateOf(true) } // true = YOU GAVE, false = YOU GOT
@@ -2641,17 +2539,11 @@ fun CustomerDetailContent(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val detailView = LocalView.current
-    val mass32xEngineActive by viewModel.mass32xEngineActive.collectAsStateWithLifecycle()
-    val isPcModeActive by viewModel.isPcModeActive.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val animationSpeedScale by viewModel.animationSpeedScale.collectAsStateWithLifecycle()
-    val bookScrollAnimationEnabled by viewModel.bookScrollAnimationEnabled.collectAsStateWithLifecycle()
-    val elasticBounceEnabled by viewModel.elasticBounceEnabled.collectAsStateWithLifecycle()
     val buttonSpringEnabled by viewModel.buttonSpringEnabled.collectAsStateWithLifecycle()
     val autoSmsTemplate by viewModel.autoSmsTemplate.collectAsStateWithLifecycle()
     val autoSmsOnlyDue by viewModel.autoSmsOnlyDue.collectAsStateWithLifecycle()
-    val zeroLagEngineActive by viewModel.zeroLagEngineActive.collectAsStateWithLifecycle()
-    val lowLatencyScrollActive = zeroLagEngineActive || isPcModeActive
     val showJumpLatestPill by remember {
         derivedStateOf { listState.canScrollForward }
     }
@@ -2675,27 +2567,16 @@ fun CustomerDetailContent(
         }
     }
 
-    val detailIosFling = rememberIosFlingBehavior(pcSnappy = isPcModeActive, mass32x = mass32xEngineActive)
     val nativeFling = ScrollableDefaults.flingBehavior()
 
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
-        CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
-        // Use native fling in low-lag mode; optional custom scroll effects remain available otherwise.
         LazyColumn(
             state = listState,
-            flingBehavior = if (lowLatencyScrollActive) nativeFling else detailIosFling,
+            flingBehavior = nativeFling,
             modifier = Modifier
                 .fillMaxSize()
-                .iosElasticRubberBand(
-                    enabled = !lowLatencyScrollActive && animationsEnabled && elasticBounceEnabled,
-                    mass32x = mass32xEngineActive,
-                    pcSnappy = isPcModeActive
-                )
                 .padding(horizontal = 14.dp)
                 .testTag("customer_transaction_lazy_column"),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2712,13 +2593,7 @@ fun CustomerDetailContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .iosBookScrollAnimation(
-                            lazyListState = listState,
-                            itemKey = "net_balance_card",
-                            enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
-                        )
                         .padding(vertical = 4.dp)
-                        .clip(headerCardShape)
                         .background(if (isDark) DarkCardBg else LightCardBg, headerCardShape)
                         .border(if (isDark) DarkCardBorder else LightCardBorder, headerCardShape)
                         .padding(horizontal = 16.dp, vertical = 16.dp),
@@ -3069,12 +2944,7 @@ fun CustomerDetailContent(
                         val onHoldTx = remember(tx) { { txForHoldOptions = tx } }
                         TransactionChatBubble(
                             transaction = tx,
-                            modifier = Modifier.iosBookScrollAnimation(
-                                lazyListState = listState,
-                                itemKey = tx.id,
-                                enabled = !lowLatencyScrollActive && animationsEnabled && bookScrollAnimationEnabled
-                            ),
-                            isGlassActive = isGlassActive && !isPcModeActive,
+                            isGlassActive = false,
                             isDark = isDark,
                             primaryColor = primaryColor,
                             errorColor = errorColor,
@@ -3088,8 +2958,6 @@ fun CustomerDetailContent(
                     }
                 }
             }
-        }
-        }
         }
 
         // 1. Floating Glass Top Bar (Header with customer info & actions)
@@ -3648,7 +3516,6 @@ fun TransactionChatBubble(
                     )
                 } else {
                     Modifier
-                        .clip(shape)
                         .background(bubbleBgColor, shape)
                         .border(1.dp, bubbleBorderColor, shape)
                 }
